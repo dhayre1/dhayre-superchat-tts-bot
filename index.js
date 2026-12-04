@@ -52,6 +52,7 @@ const DISCORD_TOKEN = (process.env.DISCORD_TOKEN || '').trim();
 const DASHBOARD_PASSWORD = (process.env.DASHBOARD_PASSWORD || 'superchat2026').trim();
 const WEBHOOK_SECRET = (process.env.WEBHOOK_SECRET || crypto.randomBytes(12).toString('hex')).trim();
 const CONFIG_PATH = path.join(__dirname, 'config.json');
+const SESSIONS_PATH = path.join(__dirname, 'sessions.json');
 const SFX_DIR = path.join(os.tmpdir(), 'superchat-tts-sfx');
 
 const DEFAULT_CONFIG = {
@@ -148,6 +149,207 @@ function saveConfig() {
     console.error('[Config] Failed to save config.json:', err.message);
   }
 }
+
+// ============================================================================
+// 1B. STREAM SESSION TRACKER, SUPER CHAT & JEWELS CALCULATOR
+// ============================================================================
+function createEmptySession(title = 'Live Stream Session') {
+  return {
+    id: crypto.randomUUID(),
+    title,
+    startedAt: Date.now(),
+    endedAt: null,
+    status: 'active',
+    items: [],
+  };
+}
+
+function loadSessions() {
+  try {
+    if (fs.existsSync(SESSIONS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(SESSIONS_PATH, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        return {
+          current: parsed.current || createEmptySession(),
+          saved: Array.isArray(parsed.saved) ? parsed.saved : [],
+        };
+      }
+    }
+  } catch (err) {
+    console.error('[Sessions] Failed to load sessions.json:', err.message);
+  }
+  return { current: createEmptySession(), saved: [] };
+}
+
+let sessionStore = loadSessions();
+
+function saveSessions() {
+  try {
+    fs.writeFileSync(SESSIONS_PATH, JSON.stringify(sessionStore, null, 2), 'utf8');
+  } catch (err) {
+    console.error('[Sessions] Failed to save sessions.json:', err.message);
+  }
+}
+
+function extractCurrency(amountDisplay) {
+  const s = String(amountDisplay || '').trim();
+  if (!s) return 'INR';
+  if (s.includes('₹') || /INR/i.test(s)) return 'INR';
+  if (s.includes('$') || /USD/i.test(s)) return 'USD';
+  if (s.includes('€') || /EUR/i.test(s)) return 'EUR';
+  if (s.includes('£') || /GBP/i.test(s)) return 'GBP';
+  const m = s.match(/^([A-Z]{2,4})\s/);
+  return m ? m[1] : 'OTHER';
+}
+
+function calculateSessionSummary(session) {
+  const items = Array.isArray(session?.items) ? session.items : [];
+  const superChatTotals = {};
+  const tipTotals = {};
+  const giftBreakdown = {};
+  const supporterScores = {};
+
+  let superChatCount = 0;
+  let superStickerCount = 0;
+  let giftCount = 0;
+  let totalJewels = 0;
+  let membershipCount = 0;
+  let giftedSubsCount = 0;
+  let tipCount = 0;
+
+  for (const item of items) {
+    if (item.platform === 'test') continue;
+    const amt = Number(item.amountNumeric) || 0;
+    const cur = extractCurrency(item.amountDisplay);
+    const user = item.user || 'Viewer';
+
+    if (item.type === 'superchat' || item.type === 'supersticker') {
+      if (item.type === 'superchat') superChatCount += 1;
+      else superStickerCount += 1;
+      superChatTotals[cur] = Number(((superChatTotals[cur] || 0) + amt).toFixed(2));
+      supporterScores[user] = (supporterScores[user] || 0) + Math.max(1, amt);
+    } else if (item.type === 'gift') {
+      const cnt = Number(item.count) || 1;
+      giftCount += cnt;
+      totalJewels += amt;
+      const gName = item.giftName || item.amountDisplay || 'Gift';
+      giftBreakdown[gName] = (giftBreakdown[gName] || 0) + cnt;
+      supporterScores[user] = (supporterScores[user] || 0) + Math.max(1, amt);
+    } else if (item.type === 'membership' || item.type === 'subscription') {
+      membershipCount += 1;
+      supporterScores[user] = (supporterScores[user] || 0) + 50;
+    } else if (item.type === 'giftedsub') {
+      const cnt = Number(item.count) || 1;
+      giftedSubsCount += cnt;
+      supporterScores[user] = (supporterScores[user] || 0) + cnt * 50;
+    } else if (item.type === 'tip') {
+      tipCount += 1;
+      tipTotals[cur] = Number(((tipTotals[cur] || 0) + amt).toFixed(2));
+      supporterScores[user] = (supporterScores[user] || 0) + Math.max(1, amt);
+    }
+  }
+
+  let topSupporter = null;
+  let bestScore = 0;
+  for (const [name, score] of Object.entries(supporterScores)) {
+    if (score > bestScore) {
+      bestScore = score;
+      topSupporter = name;
+    }
+  }
+
+  // YouTube Jewels: 2 Jewels = 1 Ruby = $0.01 USD (approximate creator value)
+  const estimatedRubies = Math.floor(totalJewels / 2);
+  const estimatedGiftUsd = Number((estimatedRubies * 0.01).toFixed(2));
+
+  return {
+    totalEvents: items.filter((i) => i.platform !== 'test').length,
+    superChatCount,
+    superStickerCount,
+    superChatTotals,
+    giftCount,
+    totalJewels,
+    estimatedRubies,
+    estimatedGiftUsd,
+    giftBreakdown,
+    membershipCount,
+    giftedSubsCount,
+    tipCount,
+    tipTotals,
+    topSupporter,
+  };
+}
+
+function formatTotalsMap(map) {
+  const entries = Object.entries(map || {}).filter(([, v]) => v > 0);
+  if (entries.length === 0) return 'None';
+  const sym = { INR: '₹', USD: '$', EUR: '€', GBP: '£' };
+  return entries.map(([cur, val]) => `${sym[cur] || cur + ' '}${val}`).join(' + ');
+}
+
+async function postSessionSummaryEmbed(savedSession) {
+  if (!config.discord.enableTextEmbed || !config.discord.textChannelId) return;
+  try {
+    const channel = await client.channels.fetch(config.discord.textChannelId);
+    if (!channel || !channel.isTextBased()) return;
+    const s = savedSession.summary;
+    const giftsList = Object.entries(s.giftBreakdown || {})
+      .map(([k, v]) => `${k} ×${v}`)
+      .join(', ');
+
+    const embed = new EmbedBuilder()
+      .setColor(0x6366f1)
+      .setTitle(`Stream Summary • ${savedSession.title}`)
+      .addFields(
+        {
+          name: 'Super Chats & Stickers',
+          value: `**${formatTotalsMap(s.superChatTotals)}** (${s.superChatCount} SC, ${s.superStickerCount} Stickers)`,
+          inline: false,
+        },
+        {
+          name: 'YouTube Gifts & Jewels',
+          value: `**${s.totalJewels} Jewels** (${s.giftCount} gifts${s.estimatedGiftUsd ? ` • ~$${s.estimatedGiftUsd}` : ''})${giftsList ? `
+${giftsList}` : ''}`,
+          inline: false,
+        },
+        {
+          name: 'Memberships & Tips',
+          value: `**${s.membershipCount}** Memberships • **${s.giftedSubsCount}** Gifted Subs • Tips: **${formatTotalsMap(s.tipTotals)}**`,
+          inline: false,
+        }
+      )
+      .setTimestamp(new Date(savedSession.endedAt || Date.now()))
+      .setFooter({ text: `${config.bot.embedBrand || 'SuperChat TTS Alerts'} • Top Supporter: ${s.topSupporter || 'N/A'}` });
+
+    await channel.send({ embeds: [embed] });
+  } catch (err) {
+    console.error('[Sessions] Failed to post summary embed:', err.message);
+  }
+}
+
+async function finalizeCurrentSession(reason = 'manual', postToDiscord = true) {
+  const cur = sessionStore.current;
+  const summary = calculateSessionSummary(cur);
+  if (reason === 'auto' && summary.totalEvents === 0) {
+    return null;
+  }
+  const finalized = {
+    ...cur,
+    endedAt: Date.now(),
+    status: 'saved',
+    reason,
+    summary,
+  };
+  sessionStore.saved.unshift(finalized);
+  if (sessionStore.saved.length > 50) sessionStore.saved.pop();
+  sessionStore.current = createEmptySession();
+  saveSessions();
+  if (postToDiscord) {
+    postSessionSummaryEmbed(finalized).catch(() => {});
+  }
+  return finalized;
+}
+
 
 const runtime = {
   startedAt: Date.now(),
@@ -679,6 +881,7 @@ async function dispatchAlert(rawAlert) {
     amountDisplay: rawAlert.amountDisplay || '',
     amountNumeric: amountNum,
     count: Number(rawAlert.count) || 1,
+    giftName: rawAlert.giftName || '',
     message: String(rawAlert.message || '').trim(),
     thumbnailUrl: rawAlert.thumbnailUrl || '',
     timestamp: Date.now(),
@@ -689,7 +892,13 @@ async function dispatchAlert(rawAlert) {
   runtime.totalAlerts += 1;
   runtime.totalByPlatform[alert.platform] = (runtime.totalByPlatform[alert.platform] || 0) + 1;
   runtime.history.unshift(alert);
-  if (runtime.history.length > 50) runtime.history.pop();
+  if (runtime.history.length > 100) runtime.history.pop();
+
+  if (alert.platform !== 'test') {
+    sessionStore.current.items.unshift(alert);
+    if (sessionStore.current.items.length > 500) sessionStore.current.items.pop();
+    saveSessions();
+  }
 
   console.log(`[Alert] [${alert.platform.toUpperCase()}] ${alert.type} | ${alert.user} | ${alert.amountDisplay} | ${alert.message}`);
 
@@ -720,15 +929,48 @@ function stopYouTubeConnector() {
   runtime.connectors.youtube = { status: 'offline', detail: 'Disconnected', liveChatId: null };
 }
 
+function extractYouTubeVideoId(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return '';
+  if (/^[a-zA-Z0-9_-]{11}$/.test(raw)) return raw;
+  const m = raw.match(/(?:v=|youtu\.be\/|\/live\/|\/shorts\/)([a-zA-Z0-9_-]{11})/);
+  return m ? m[1] : '';
+}
+
+async function fetchLiveChatForVideo(videoId, apiKey) {
+  const vidUrl =
+    'https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet' +
+    `&id=${encodeURIComponent(videoId)}` +
+    `&key=${encodeURIComponent(apiKey.trim())}`;
+  const vRes = await fetch(vidUrl);
+  const vData = await vRes.json();
+  if (!vRes.ok) throw new Error(vData.error?.message || `YouTube Video HTTP ${vRes.status}`);
+  const item = vData.items?.[0];
+  const liveChatId = item?.liveStreamingDetails?.activeLiveChatId;
+  if (!liveChatId) return null;
+  return { liveChatId, title: item?.snippet?.title || videoId };
+}
+
 async function resolveYouTubeLiveChatId() {
   const { apiKey, videoId, channelId } = config.platforms.youtube;
-  let activeVideoId = (videoId || '').trim();
+  const manualVideoId = extractYouTubeVideoId(videoId);
+  const cleanChannelId = String(channelId || '').trim();
 
-  if (!activeVideoId && channelId) {
-    // 1. Try 0-quota public /live page with consent cookie first
+  // If user pasted a manual Video ID (or URL), try it first; if ended & Channel ID exists, fall back to auto-detect
+  if (manualVideoId) {
+    const manualResult = await fetchLiveChatForVideo(manualVideoId, apiKey);
+    if (manualResult) return manualResult;
+    if (!cleanChannelId) {
+      throw new Error('Video has ended or has no active Live Chat right now.');
+    }
+  }
+
+  let activeVideoId = '';
+  if (cleanChannelId) {
+    // 1. Try 0-quota public /live page using STRICT canonical URL only (never grabs old videos)
     try {
       const liveRes = await fetch(
-        `https://www.youtube.com/channel/${encodeURIComponent(channelId.trim())}/live`,
+        `https://www.youtube.com/channel/${encodeURIComponent(cleanChannelId)}/live`,
         {
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
@@ -742,9 +984,9 @@ async function resolveYouTubeLiveChatId() {
         html.includes('"isLive":true') ||
         html.includes('"isLiveNow":true') ||
         html.includes('"hlsManifestUrl"');
-      const m =
-        html.match(/watch\?v=([a-zA-Z0-9_-]{11})/) ||
-        html.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
+      const m = html.match(
+        /<link rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})"/
+      );
       if (hasLiveFlag && m) activeVideoId = m[1];
     } catch {}
 
@@ -757,7 +999,7 @@ async function resolveYouTubeLiveChatId() {
       lastYtSearchAt = now;
       const searchUrl =
         'https://www.googleapis.com/youtube/v3/search?part=id&eventType=live&type=video' +
-        `&channelId=${encodeURIComponent(channelId.trim())}` +
+        `&channelId=${encodeURIComponent(cleanChannelId)}` +
         `&key=${encodeURIComponent(apiKey.trim())}`;
       const sRes = await fetch(searchUrl);
       const sData = await sRes.json();
@@ -769,19 +1011,9 @@ async function resolveYouTubeLiveChatId() {
 
   if (!activeVideoId) throw new Error('Enter a YouTube Live Video ID or Channel ID.');
 
-  const vidUrl =
-    'https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet' +
-    `&id=${encodeURIComponent(activeVideoId)}` +
-    `&key=${encodeURIComponent(apiKey.trim())}`;
-  const vRes = await fetch(vidUrl);
-  const vData = await vRes.json();
-  if (!vRes.ok) throw new Error(vData.error?.message || `YouTube Video HTTP ${vRes.status}`);
-
-  const item = vData.items?.[0];
-  const liveChatId = item?.liveStreamingDetails?.activeLiveChatId;
-  if (!liveChatId) throw new Error('Video does not have an active Live Chat right now.');
-
-  return { liveChatId, title: item?.snippet?.title || activeVideoId };
+  const result = await fetchLiveChatForVideo(activeVideoId, apiKey);
+  if (!result) throw new Error('Channel is offline (no active Live Chat).');
+  return result;
 }
 
 async function pollYouTubeOnce(liveChatId, isFirstPoll = false) {
@@ -871,6 +1103,7 @@ async function pollYouTubeOnce(liveChatId, isFirstPoll = false) {
           count: combo,
           amountDisplay: giftLabel,
           amountNumeric: jewels,
+          giftName,
           message: jewelNote,
           thumbnailUrl: g.giftUrl || '',
         });
@@ -884,6 +1117,10 @@ async function pollYouTubeOnce(liveChatId, isFirstPoll = false) {
     ytTimer = setTimeout(() => pollYouTubeOnce(liveChatId, false), delay);
   } catch (err) {
     console.error('[YouTube] Poll error:', err.message);
+    const msg = String(err.message || '');
+    if (msg.toLowerCase().includes('no longer live') || msg.toLowerCase().includes('ended') || msg.includes('403') || msg.includes('404')) {
+      finalizeCurrentSession('auto', true).catch(() => {});
+    }
     runtime.connectors.youtube = {
       status: 'error',
       detail: err.message,
@@ -910,6 +1147,10 @@ async function startYouTubeConnector(forceImmediateSearch = false) {
       detail: `Listening to: ${title.slice(0, 48)}`,
       liveChatId,
     };
+    if (sessionStore.current.title === 'Live Stream Session' || sessionStore.current.items.length === 0) {
+      sessionStore.current.title = title.slice(0, 80);
+      saveSessions();
+    }
     console.log('[YouTube] Connected to liveChatId:', liveChatId);
     pollYouTubeOnce(liveChatId, true);
   } catch (err) {
@@ -1349,6 +1590,11 @@ app.get('/api/state', requireAuth, (_req, res) => {
     guilds,
     history: runtime.history,
     queue: runtime.queue,
+    currentSession: {
+      ...sessionStore.current,
+      summary: calculateSessionSummary(sessionStore.current),
+    },
+    savedSessions: sessionStore.saved,
   });
 });
 
@@ -1429,6 +1675,57 @@ app.post('/api/connectors/:name/reconnect', requireAuth, async (req, res) => {
   res.json({ ok: true, status: runtime.connectors[name] });
 });
 
+
+app.get('/api/sessions', requireAuth, (_req, res) => {
+  res.json({
+    current: {
+      ...sessionStore.current,
+      summary: calculateSessionSummary(sessionStore.current),
+    },
+    saved: sessionStore.saved,
+  });
+});
+
+app.post('/api/sessions/finalize', requireAuth, async (req, res) => {
+  const postToDiscord = req.body?.postToDiscord !== false;
+  if (req.body?.title) {
+    sessionStore.current.title = String(req.body.title).slice(0, 80);
+  }
+  const saved = await finalizeCurrentSession('manual', postToDiscord);
+  res.json({ ok: true, saved });
+});
+
+app.get('/api/sessions/:id/csv', requireAuth, (req, res) => {
+  const id = req.params.id;
+  const session =
+    id === 'current'
+      ? sessionStore.current
+      : sessionStore.saved.find((s) => s.id === id);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = [['Timestamp', 'Platform', 'Type', 'Viewer', 'Amount / Gift', 'Numeric / Jewels', 'Count', 'Message'].join(',')];
+  for (const item of session.items || []) {
+    rows.push(
+      [
+        new Date(item.timestamp).toISOString(),
+        item.platform,
+        item.type,
+        item.user,
+        item.amountDisplay,
+        item.amountNumeric,
+        item.count || 1,
+        item.message,
+      ]
+        .map(esc)
+        .join(',')
+    );
+  }
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="stream-${id.slice(0, 8)}.csv"`);
+  res.send(rows.join('\n'));
+});
+
 app.post('/api/webhook', async (req, res) => {
   const secret = req.headers['x-webhook-secret'] || req.query.secret || '';
   if (secret !== WEBHOOK_SECRET) {
@@ -1457,4 +1754,11 @@ if (!DISCORD_TOKEN) {
   client.login(DISCORD_TOKEN).catch((err) => {
     console.error('[Discord] Login failed:', err.message);
   });
-    }
+}
+
+process.on('unhandledRejection', (err) => {
+  console.error('[Process] Unhandled rejection:', err?.message || err);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[Process] Uncaught exception:', err?.message || err);
+});
