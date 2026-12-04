@@ -24,6 +24,7 @@ const {
   Events,
   GatewayIntentBits,
   EmbedBuilder,
+  AttachmentBuilder,
   PermissionsBitField,
   ActivityType,
   ChannelType,
@@ -287,6 +288,30 @@ function formatTotalsMap(map) {
   return entries.map(([cur, val]) => `${sym[cur] || cur + ' '}${val}`).join(' + ');
 }
 
+function buildSessionCsv(session) {
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = [
+    ['Timestamp', 'Platform', 'Type', 'Viewer', 'Amount / Gift', 'Numeric / Jewels', 'Count', 'Message'].join(','),
+  ];
+  for (const item of session?.items || []) {
+    rows.push(
+      [
+        new Date(item.timestamp).toISOString(),
+        item.platform,
+        item.type,
+        item.user,
+        item.amountDisplay,
+        item.amountNumeric,
+        item.count || 1,
+        item.message,
+      ]
+        .map(esc)
+        .join(',')
+    );
+  }
+  return rows.join('\n');
+}
+
 async function postSessionSummaryEmbed(savedSession) {
   if (!config.discord.enableTextEmbed || !config.discord.textChannelId) return;
   try {
@@ -321,7 +346,10 @@ ${giftsList}` : ''}`,
       .setTimestamp(new Date(savedSession.endedAt || Date.now()))
       .setFooter({ text: `${config.bot.embedBrand || 'SuperChat TTS Alerts'} • Top Supporter: ${s.topSupporter || 'N/A'}` });
 
-    await channel.send({ embeds: [embed] });
+    const dateTag = new Date(savedSession.endedAt || Date.now()).toISOString().slice(0, 10);
+    const csvBuffer = Buffer.from(buildSessionCsv(savedSession), 'utf8');
+    const csvFile = new AttachmentBuilder(csvBuffer, { name: `stream-summary-${dateTag}.csv` });
+    await channel.send({ embeds: [embed], files: [csvFile] });
   } catch (err) {
     console.error('[Sessions] Failed to post summary embed:', err.message);
   }
@@ -1110,6 +1138,16 @@ async function pollYouTubeOnce(liveChatId, isFirstPoll = false) {
       }
     }
 
+    // Detect stream end immediately via YouTube's offlineAt flag
+    if (data.offlineAt) {
+      console.log('[YouTube] Stream ended (offlineAt detected). Finalizing & leaving VC...');
+      await finalizeCurrentSession('auto', true).catch(() => {});
+      setTimeout(() => leaveVoiceChannel(), 4000);
+      runtime.connectors.youtube = { status: 'offline', detail: 'Stream ended (summary + CSV posted). Waiting for next live...', liveChatId: null };
+      ytTimer = setTimeout(() => startYouTubeConnector(false), 60000);
+      return;
+    }
+
     const suggestedMs = Number(data.pollingIntervalMillis) || 6000;
     const minMs = Math.max(4000, (Number(pollIntervalSec) || 8) * 1000);
     const delay = Math.max(suggestedMs, minMs);
@@ -1117,9 +1155,14 @@ async function pollYouTubeOnce(liveChatId, isFirstPoll = false) {
     ytTimer = setTimeout(() => pollYouTubeOnce(liveChatId, false), delay);
   } catch (err) {
     console.error('[YouTube] Poll error:', err.message);
-    const msg = String(err.message || '');
-    if (msg.toLowerCase().includes('no longer live') || msg.toLowerCase().includes('ended') || msg.includes('403') || msg.includes('404')) {
-      finalizeCurrentSession('auto', true).catch(() => {});
+    const msg = String(err.message || '').toLowerCase();
+    if (msg.includes('no longer live') || msg.includes('ended') || msg.includes('403') || msg.includes('404')) {
+      console.log('[YouTube] Live chat closed. Auto-saving CSV to Discord & leaving VC...');
+      await finalizeCurrentSession('auto', true).catch(() => {});
+      setTimeout(() => leaveVoiceChannel(), 4000);
+      runtime.connectors.youtube = { status: 'offline', detail: 'Stream ended (summary + CSV posted). Waiting for next live...', liveChatId: null };
+      ytTimer = setTimeout(() => startYouTubeConnector(false), 60000);
+      return;
     }
     runtime.connectors.youtube = {
       status: 'error',
@@ -1152,6 +1195,11 @@ async function startYouTubeConnector(forceImmediateSearch = false) {
       saveSessions();
     }
     console.log('[YouTube] Connected to liveChatId:', liveChatId);
+    if (config.discord.enableVoiceTTS && config.discord.guildId && config.discord.voiceChannelId && !currentVoiceConnection) {
+      connectToVoiceChannel(config.discord.guildId, config.discord.voiceChannelId).catch((err) => {
+        console.warn('[Voice] Auto-join on live start failed:', err.message);
+      });
+    }
     pollYouTubeOnce(liveChatId, true);
   } catch (err) {
     const isOfflineMsg = err.message.toLowerCase().includes('offline');
@@ -1418,11 +1466,7 @@ client.once(Events.ClientReady, async () => {
     type: ActivityType.Listening,
   });
 
-  if (config.discord.autoRejoinVC && config.discord.guildId && config.discord.voiceChannelId) {
-    connectToVoiceChannel(config.discord.guildId, config.discord.voiceChannelId).catch((err) => {
-      console.warn('[Voice] Startup auto-join skipped:', err.message);
-    });
-  }
+  // Bot stays out of VC while offline and auto-joins as soon as a livestream starts
 
   if (config.platforms.youtube.enabled) startYouTubeConnector(true);
   if (config.platforms.streamelements.enabled) startStreamElementsConnector();
@@ -1703,27 +1747,9 @@ app.get('/api/sessions/:id/csv', requireAuth, (req, res) => {
       : sessionStore.saved.find((s) => s.id === id);
   if (!session) return res.status(404).json({ error: 'Session not found' });
 
-  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = [['Timestamp', 'Platform', 'Type', 'Viewer', 'Amount / Gift', 'Numeric / Jewels', 'Count', 'Message'].join(',')];
-  for (const item of session.items || []) {
-    rows.push(
-      [
-        new Date(item.timestamp).toISOString(),
-        item.platform,
-        item.type,
-        item.user,
-        item.amountDisplay,
-        item.amountNumeric,
-        item.count || 1,
-        item.message,
-      ]
-        .map(esc)
-        .join(',')
-    );
-  }
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="stream-${id.slice(0, 8)}.csv"`);
-  res.send(rows.join('\n'));
+  res.send(buildSessionCsv(session));
 });
 
 app.post('/api/webhook', async (req, res) => {
