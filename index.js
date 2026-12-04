@@ -1,5 +1,5 @@
 /**
- * SuperChat TTS Alert Bot & Professional Dashboard
+ * SuperChat TTS Alert Bot & Professional Dashboard (v1.1 - DAVE Voice + Zero-Quota YT Live Auto-Detect)
  * Supports: YouTube Live (Super Chats, Super Stickers, Memberships),
  *           StreamElements (Tips, Super Chats, Memberships),
  *           Kick (Subscriptions, Gifted Subs, Kicks/Tips),
@@ -21,6 +21,7 @@ if (ffmpegPath) {
 
 const {
   Client,
+  Events,
   GatewayIntentBits,
   EmbedBuilder,
   PermissionsBitField,
@@ -48,7 +49,7 @@ const WebSocket = require('ws');
 // ============================================================================
 const PORT = Number(process.env.PORT) || 3000;
 const DISCORD_TOKEN = (process.env.DISCORD_TOKEN || '').trim();
-const DASHBOARD_PASSWORD = (process.env.DASHBOARD_PASSWORD || 'admin123').trim();
+const DASHBOARD_PASSWORD = (process.env.DASHBOARD_PASSWORD || 'superchat2026').trim();
 const WEBHOOK_SECRET = (process.env.WEBHOOK_SECRET || crypto.randomBytes(12).toString('hex')).trim();
 const CONFIG_PATH = path.join(__dirname, 'config.json');
 const SFX_DIR = path.join(os.tmpdir(), 'superchat-tts-sfx');
@@ -147,7 +148,6 @@ function saveConfig() {
   }
 }
 
-// Runtime state
 const runtime = {
   startedAt: Date.now(),
   totalAlerts: 0,
@@ -156,7 +156,7 @@ const runtime = {
   isPlaying: false,
   isPaused: false,
   currentAlert: null,
-  history: [], // max 50 recent alerts
+  history: [],
   connectors: {
     youtube: { status: 'offline', detail: 'Not started', liveChatId: null },
     streamelements: { status: 'offline', detail: 'Not started' },
@@ -180,7 +180,7 @@ function createWavBuffer(samplesFloat, sampleRate = 48000) {
   buffer.write('WAVE', 8);
   buffer.write('fmt ', 12);
   buffer.writeUInt32LE(16, 16);
-  buffer.writeUInt16LE(1, 20); // PCM
+  buffer.writeUInt16LE(1, 20);
   buffer.writeUInt16LE(numChannels, 22);
   buffer.writeUInt32LE(sampleRate, 24);
   buffer.writeUInt32LE(byteRate, 28);
@@ -234,7 +234,6 @@ function synthNotes(notes, totalSec, sampleRate = 48000) {
     }
   }
 
-  // Soft limiter
   for (let i = 0; i < totalSamples; i++) {
     out[i] = Math.tanh(out[i] * 1.15);
   }
@@ -244,7 +243,6 @@ function synthNotes(notes, totalSec, sampleRate = 48000) {
 function generateBuiltInSfx() {
   if (!fs.existsSync(SFX_DIR)) fs.mkdirSync(SFX_DIR, { recursive: true });
 
-  // 1. Royal Fanfare (bright ascending arpeggio + warm chord)
   const fanfare = synthNotes(
     [
       { freq: 523.25, start: 0.0, dur: 0.22, wave: 'synth', amp: 0.32 },
@@ -257,7 +255,6 @@ function generateBuiltInSfx() {
     1.1
   );
 
-  // 2. Crystal Chime (sparkling bell alert)
   const chime = synthNotes(
     [
       { freq: 880.0, start: 0.0, dur: 0.45, wave: 'bell', amp: 0.38, release: 0.35 },
@@ -267,7 +264,6 @@ function generateBuiltInSfx() {
     0.95
   );
 
-  // 3. Gaming Coin (snappy retro Super Chat coin ding)
   const coin = synthNotes(
     [
       { freq: 987.77, start: 0.0, dur: 0.11, wave: 'arcade', amp: 0.36, release: 0.04 },
@@ -276,7 +272,6 @@ function generateBuiltInSfx() {
     0.65
   );
 
-  // 4. Neon Drop (sleek cyber double-chime)
   const neon = synthNotes(
     [
       { freq: 440.0, start: 0.0, dur: 0.18, wave: 'synth', amp: 0.34 },
@@ -328,7 +323,9 @@ async function connectToVoiceChannel(guildId, voiceChannelId) {
 
   const existing = getVoiceConnection(guild.id);
   if (existing) {
-    existing.destroy();
+    try {
+      existing.destroy();
+    } catch {}
   }
 
   const connection = joinVoiceChannel({
@@ -358,7 +355,7 @@ async function connectToVoiceChannel(guildId, voiceChannelId) {
     }
   });
 
-  await entersState(connection, VoiceConnectionStatus.Ready, 15000);
+  await entersState(connection, VoiceConnectionStatus.Ready, 30000);
   connection.subscribe(audioPlayer);
   currentVoiceConnection = connection;
 
@@ -510,7 +507,6 @@ async function processAudioQueue() {
   if (runtime.isPlaying || runtime.isPaused) return;
   if (runtime.queue.length === 0) return;
 
-  // Ensure voice connection exists
   if (!currentVoiceConnection && config.discord.guildId && config.discord.voiceChannelId) {
     try {
       await connectToVoiceChannel(config.discord.guildId, config.discord.voiceChannelId);
@@ -590,18 +586,17 @@ function buildTtsText(alert) {
 }
 
 function getEmbedColor(alert) {
-  if (alert.platform === 'kick') return 0x53fc18; // Kick neon green
-  if (alert.platform === 'streamelements') return 0x7c3aed; // SE purple
-  if (alert.type === 'membership' || alert.type === 'giftedsub') return 0x10b981; // Green
+  if (alert.platform === 'kick') return 0x53fc18;
+  if (alert.platform === 'streamelements') return 0x7c3aed;
+  if (alert.type === 'membership' || alert.type === 'giftedsub') return 0x10b981;
 
-  // YouTube Super Chat tier colors (approximate INR / USD visual scaling)
   const val = Number(alert.amountNumeric) || 0;
-  if (val >= 2000) return 0xe62117; // Red
-  if (val >= 1000) return 0xe91e63; // Magenta
-  if (val >= 500) return 0xf57c00; // Orange
-  if (val >= 200) return 0xffca28; // Yellow
-  if (val >= 100) return 0x1de9b6; // Teal
-  return 0x1e88e5; // Blue
+  if (val >= 2000) return 0xe62117;
+  if (val >= 1000) return 0xe91e63;
+  if (val >= 500) return 0xf57c00;
+  if (val >= 200) return 0xffca28;
+  if (val >= 100) return 0x1de9b6;
+  return 0x1e88e5;
 }
 
 async function sendDiscordEmbed(alert) {
@@ -691,10 +686,8 @@ async function dispatchAlert(rawAlert) {
 
   console.log(`[Alert] [${alert.platform.toUpperCase()}] ${alert.type} | ${alert.user} | ${alert.amountDisplay} | ${alert.message}`);
 
-  // 1. Post rich embed in Discord text channel
   sendDiscordEmbed(alert).catch(() => {});
 
-  // 2. Enqueue SFX + TTS in Discord Voice Channel
   if (config.discord.enableVoiceTTS) {
     runtime.queue.push(alert);
     processAudioQueue();
@@ -704,7 +697,7 @@ async function dispatchAlert(rawAlert) {
 }
 
 // ============================================================================
-// 5. PLATFORM CONNECTOR A: YOUTUBE LIVE CHAT API POLLER
+// 5. PLATFORM CONNECTOR A: YOUTUBE LIVE (ZERO-QUOTA OFFLINE AUTO-DETECT)
 // ============================================================================
 let ytTimer = null;
 let ytNextPageToken = null;
@@ -723,16 +716,25 @@ async function resolveYouTubeLiveChatId() {
   const { apiKey, videoId, channelId } = config.platforms.youtube;
   let activeVideoId = (videoId || '').trim();
 
+  // Zero-quota public check while channel is offline!
   if (!activeVideoId && channelId) {
-    const searchUrl =
-      'https://www.googleapis.com/youtube/v3/search?part=id&eventType=live&type=video' +
-      `&channelId=${encodeURIComponent(channelId.trim())}` +
-      `&key=${encodeURIComponent(apiKey.trim())}`;
-    const sRes = await fetch(searchUrl);
-    const sData = await sRes.json();
-    if (!sRes.ok) throw new Error(sData.error?.message || `YouTube Search HTTP ${sRes.status}`);
-    activeVideoId = sData.items?.[0]?.id?.videoId || '';
-    if (!activeVideoId) throw new Error('No active livestream found for this Channel ID right now.');
+    const liveRes = await fetch(
+      `https://www.youtube.com/channel/${encodeURIComponent(channelId.trim())}/live`,
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        },
+      }
+    );
+    const html = await liveRes.text();
+    const isLive = html.includes('"isLive":true') || html.includes('"isLiveNow":true');
+    const match = html.match(
+      /<link rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})"/
+    );
+    if (!isLive || !match) {
+      throw new Error('Channel is offline right now (0 API quota used).');
+    }
+    activeVideoId = match[1];
   }
 
   if (!activeVideoId) throw new Error('Enter a YouTube Live Video ID or Channel ID.');
@@ -780,7 +782,6 @@ async function pollYouTubeOnce(liveChatId, isFirstPoll = false) {
         ytSeenIds.delete(first);
       }
 
-      // Skip historical backlog on initial connection so bot only reads NEW alerts
       if (isFirstPoll) continue;
 
       const snippet = item.snippet || {};
@@ -841,7 +842,7 @@ async function pollYouTubeOnce(liveChatId, isFirstPoll = false) {
       detail: err.message,
       liveChatId,
     };
-    ytTimer = setTimeout(() => startYouTubeConnector(), 20000);
+    ytTimer = setTimeout(() => startYouTubeConnector(), 60000);
   }
 }
 
@@ -852,7 +853,7 @@ async function startYouTubeConnector() {
     return;
   }
 
-  runtime.connectors.youtube = { status: 'connecting', detail: 'Finding active live chat...', liveChatId: null };
+  runtime.connectors.youtube = { status: 'connecting', detail: 'Checking if channel is live...', liveChatId: null };
   try {
     const { liveChatId, title } = await resolveYouTubeLiveChatId();
     runtime.connectors.youtube = {
@@ -863,9 +864,13 @@ async function startYouTubeConnector() {
     console.log('[YouTube] Connected to liveChatId:', liveChatId);
     pollYouTubeOnce(liveChatId, true);
   } catch (err) {
-    console.error('[YouTube] Setup error:', err.message);
-    runtime.connectors.youtube = { status: 'error', detail: err.message, liveChatId: null };
-    ytTimer = setTimeout(() => startYouTubeConnector(), 30000);
+    const isOfflineMsg = err.message.includes('offline');
+    runtime.connectors.youtube = {
+      status: isOfflineMsg ? 'offline' : 'error',
+      detail: err.message,
+      liveChatId: null,
+    };
+    ytTimer = setTimeout(() => startYouTubeConnector(), 60000);
   }
 }
 
@@ -1107,20 +1112,28 @@ async function startKickConnector() {
 // ============================================================================
 // 8. DISCORD BOT EVENTS & COMMANDS
 // ============================================================================
-client.once('ready', async () => {
+async function safeReply(message, content) {
+  try {
+    await message.reply(content);
+  } catch {
+    try {
+      await message.channel.send(content);
+    } catch {}
+  }
+}
+
+client.once(Events.ClientReady, async () => {
   console.log(`[Discord] Logged in as ${client.user.tag}`);
   client.user.setActivity(config.bot.statusText || 'Super Chats & Alerts', {
     type: ActivityType.Listening,
   });
 
-  // Auto-join saved Voice Channel if configured
   if (config.discord.autoRejoinVC && config.discord.guildId && config.discord.voiceChannelId) {
     connectToVoiceChannel(config.discord.guildId, config.discord.voiceChannelId).catch((err) => {
       console.warn('[Voice] Startup auto-join skipped:', err.message);
     });
   }
 
-  // Start enabled platform listeners
   if (config.platforms.youtube.enabled) startYouTubeConnector();
   if (config.platforms.streamelements.enabled) startStreamElementsConnector();
   if (config.platforms.kick.enabled) startKickConnector();
@@ -1141,38 +1154,38 @@ client.on('messageCreate', async (message) => {
 
   if (!['join', 'leave', 'testalert', 'skip', 'clearqueue', 'status'].includes(cmd)) return;
   if (!isAdmin) {
-    return message.reply('Only Server Admins can control the SuperChat TTS bot.');
+    return safeReply(message, 'Only Server Admins can control the SuperChat TTS bot.');
   }
 
   if (cmd === 'join') {
     const vc = message.member?.voice?.channel;
-    if (!vc) return message.reply('Join a Voice Channel first, then run `!join`.');
+    if (!vc) return safeReply(message, 'Join a Voice Channel first, then run `!join`.');
     try {
       await connectToVoiceChannel(message.guild.id, vc.id);
       if (!config.discord.textChannelId) {
         config.discord.textChannelId = message.channel.id;
         saveConfig();
       }
-      return message.reply(`Joined **${vc.name}**! Super Chat alerts will now play here.`);
+      return safeReply(message, `Joined **${vc.name}**! Super Chat alerts will now play here.`);
     } catch (err) {
-      return message.reply(`Could not join VC: ${err.message}`);
+      return safeReply(message, `Could not join VC: ${err.message}`);
     }
   }
 
   if (cmd === 'leave') {
     leaveVoiceChannel();
-    return message.reply('Left the Voice Channel.');
+    return safeReply(message, 'Left the Voice Channel.');
   }
 
   if (cmd === 'skip') {
     audioPlayer.stop(true);
-    return message.reply('Skipped the current TTS alert.');
+    return safeReply(message, 'Skipped the current TTS alert.');
   }
 
   if (cmd === 'clearqueue') {
     runtime.queue = [];
     audioPlayer.stop(true);
-    return message.reply('Cleared the alert audio queue.');
+    return safeReply(message, 'Cleared the alert audio queue.');
   }
 
   if (cmd === 'testalert') {
@@ -1185,15 +1198,16 @@ client.on('messageCreate', async (message) => {
       amountNumeric: 500,
       message: customMsg,
     });
-    return message.reply('Test Super Chat alert queued!');
+    return safeReply(message, 'Test Super Chat alert queued!');
   }
 
   if (cmd === 'status') {
     const vcState = currentVoiceConnection ? 'Connected' : 'Not in VC';
-    return message.reply(
+    return safeReply(
+      message,
       `**SuperChat TTS Status**\n` +
         `• Voice: **${vcState}** | Queue: **${runtime.queue.length}**\n` +
-        `• YouTube: **${runtime.connectors.youtube.status}**\n` +
+        `• YouTube: **${runtime.connectors.youtube.status}** (${runtime.connectors.youtube.detail})\n` +
         `• StreamElements: **${runtime.connectors.streamelements.status}**\n` +
         `• Kick: **${runtime.connectors.kick.status}**`
     );
@@ -1206,7 +1220,6 @@ client.on('messageCreate', async (message) => {
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
-// Health check for Render + cron-job.org (5-min keep-alive)
 app.get('/health', (_req, res) => {
   res.status(200).json({
     ok: true,
@@ -1216,19 +1229,16 @@ app.get('/health', (_req, res) => {
   });
 });
 
-// Serve the Olympus Pro-style Dashboard
 app.get('/', (_req, res) => {
   res.sendFile(path.join(__dirname, 'dashboard.html'));
 });
 
-// Serve built-in SFX WAVs so the user can preview them directly in browser!
 app.get('/sfx/:name', (req, res) => {
   const safe = ['fanfare', 'chime', 'coin', 'neon'].includes(req.params.name) ? req.params.name : null;
   if (!safe) return res.status(404).end();
   res.sendFile(path.join(SFX_DIR, `${safe}.wav`));
 });
 
-// Auth helper
 function requireAuth(req, res, next) {
   const token = req.headers['x-dashboard-pass'] || req.query.pass || '';
   if (token !== DASHBOARD_PASSWORD) {
@@ -1370,7 +1380,6 @@ app.post('/api/connectors/:name/reconnect', requireAuth, async (req, res) => {
   res.json({ ok: true, status: runtime.connectors[name] });
 });
 
-// External Custom Webhook (for Android UPI forwarders, Streamlabs, MacroDroid, etc.)
 app.post('/api/webhook', async (req, res) => {
   const secret = req.headers['x-webhook-secret'] || req.query.secret || '';
   if (secret !== WEBHOOK_SECRET) {
@@ -1393,11 +1402,10 @@ app.listen(PORT, () => {
   console.log(`[Dashboard] Web server listening on port ${PORT}`);
 });
 
-// Login Discord Bot
 if (!DISCORD_TOKEN) {
   console.error('[Discord] Missing DISCORD_TOKEN environment variable! Dashboard is still running.');
 } else {
   client.login(DISCORD_TOKEN).catch((err) => {
     console.error('[Discord] Login failed:', err.message);
   });
-       }
+}
