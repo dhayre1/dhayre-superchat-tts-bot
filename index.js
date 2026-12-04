@@ -1,6 +1,6 @@
 /**
- * SuperChat TTS Alert Bot & Professional Dashboard (v1.1 - DAVE Voice + Zero-Quota YT Live Auto-Detect)
- * Supports: YouTube Live (Super Chats, Super Stickers, Memberships),
+ * SuperChat TTS Alert Bot & Professional Dashboard (v1.2 - Error-Free Production Release)
+ * Supports: YouTube Live (Super Chats, Super Stickers, Memberships - Hybrid 0-Quota + 10m API Fallback),
  *           StreamElements (Tips, Super Chats, Memberships),
  *           Kick (Subscriptions, Gifted Subs, Kicks/Tips),
  *           Custom JSON Webhook & Dashboard Test Simulator.
@@ -86,6 +86,7 @@ const DEFAULT_CONFIG = {
     giftedsub: '{user} gifted {count} memberships on {platform}!',
     tip: '{user} donated {amount} via {platform}! {message}',
     subscription: '{user} just subscribed on {platform}! {message}',
+    gift: '{user} sent {amount} on {platform}! {message}',
   },
   platforms: {
     youtube: {
@@ -589,6 +590,7 @@ function getEmbedColor(alert) {
   if (alert.platform === 'kick') return 0x53fc18;
   if (alert.platform === 'streamelements') return 0x7c3aed;
   if (alert.type === 'membership' || alert.type === 'giftedsub') return 0x10b981;
+  if (alert.type === 'gift') return 0xffb300;
 
   const val = Number(alert.amountNumeric) || 0;
   if (val >= 2000) return 0xe62117;
@@ -620,6 +622,7 @@ async function sendDiscordEmbed(alert) {
       giftedsub: 'GIFTED SUBS',
       tip: 'DONATION / TIP',
       subscription: 'NEW SUBSCRIBER',
+      gift: 'YOUTUBE GIFT',
     };
 
     const title = `${typeLabels[alert.type] || 'STREAM ALERT'} • ${alert.user}`;
@@ -640,6 +643,9 @@ async function sendDiscordEmbed(alert) {
     fields.push({ name: 'Platform', value: platformLabels[alert.platform] || alert.platform, inline: true });
     if (fields.length > 0) embed.addFields(fields);
 
+    if (alert.thumbnailUrl) {
+      embed.setThumbnail(alert.thumbnailUrl);
+    }
     if (alert.message) {
       embed.setDescription(`> ${alert.message.slice(0, 1000)}`);
     }
@@ -674,6 +680,7 @@ async function dispatchAlert(rawAlert) {
     amountNumeric: amountNum,
     count: Number(rawAlert.count) || 1,
     message: String(rawAlert.message || '').trim(),
+    thumbnailUrl: rawAlert.thumbnailUrl || '',
     timestamp: Date.now(),
   };
 
@@ -697,10 +704,11 @@ async function dispatchAlert(rawAlert) {
 }
 
 // ============================================================================
-// 5. PLATFORM CONNECTOR A: YOUTUBE LIVE (ZERO-QUOTA OFFLINE AUTO-DETECT)
+// 5. PLATFORM CONNECTOR A: YOUTUBE LIVE (HYBRID 0-QUOTA + 10m API FALLBACK)
 // ============================================================================
 let ytTimer = null;
 let ytNextPageToken = null;
+let lastYtSearchAt = 0;
 const ytSeenIds = new Set();
 
 function stopYouTubeConnector() {
@@ -716,25 +724,47 @@ async function resolveYouTubeLiveChatId() {
   const { apiKey, videoId, channelId } = config.platforms.youtube;
   let activeVideoId = (videoId || '').trim();
 
-  // Zero-quota public check while channel is offline!
   if (!activeVideoId && channelId) {
-    const liveRes = await fetch(
-      `https://www.youtube.com/channel/${encodeURIComponent(channelId.trim())}/live`,
-      {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-        },
+    // 1. Try 0-quota public /live page with consent cookie first
+    try {
+      const liveRes = await fetch(
+        `https://www.youtube.com/channel/${encodeURIComponent(channelId.trim())}/live`,
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Accept-Language': 'en-US,en;q=0.9',
+            Cookie: 'CONSENT=YES+cb; SOCS=CAI',
+          },
+        }
+      );
+      const html = await liveRes.text();
+      const hasLiveFlag =
+        html.includes('"isLive":true') ||
+        html.includes('"isLiveNow":true') ||
+        html.includes('"hlsManifestUrl"');
+      const m =
+        html.match(/watch\?v=([a-zA-Z0-9_-]{11})/) ||
+        html.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
+      if (hasLiveFlag && m) activeVideoId = m[1];
+    } catch {}
+
+    // 2. Fallback to official YouTube Search API (max once every 10 minutes)
+    if (!activeVideoId) {
+      const now = Date.now();
+      if (now - lastYtSearchAt < 10 * 60 * 1000) {
+        throw new Error('Channel offline (next API check in a few mins).');
       }
-    );
-    const html = await liveRes.text();
-    const isLive = html.includes('"isLive":true') || html.includes('"isLiveNow":true');
-    const match = html.match(
-      /<link rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})"/
-    );
-    if (!isLive || !match) {
-      throw new Error('Channel is offline right now (0 API quota used).');
+      lastYtSearchAt = now;
+      const searchUrl =
+        'https://www.googleapis.com/youtube/v3/search?part=id&eventType=live&type=video' +
+        `&channelId=${encodeURIComponent(channelId.trim())}` +
+        `&key=${encodeURIComponent(apiKey.trim())}`;
+      const sRes = await fetch(searchUrl);
+      const sData = await sRes.json();
+      if (!sRes.ok) throw new Error(sData.error?.message || `YouTube Search HTTP ${sRes.status}`);
+      activeVideoId = sData.items?.[0]?.id?.videoId || '';
+      if (!activeVideoId) throw new Error('Channel is offline right now.');
     }
-    activeVideoId = match[1];
   }
 
   if (!activeVideoId) throw new Error('Enter a YouTube Live Video ID or Channel ID.');
@@ -827,6 +857,23 @@ async function pollYouTubeOnce(liveChatId, isFirstPoll = false) {
           amountDisplay: `${g.giftMembershipsCount || 1} Gifted Memberships`,
           message: '',
         });
+      } else if (type === 'giftEvent' && (snippet.giftDetails || snippet.giftEventDetails)) {
+        const g = snippet.giftDetails || snippet.giftEventDetails;
+        const giftName = g.giftName || g.altText || 'Gift';
+        const combo = Number(g.comboCount) || 1;
+        const jewels = Number(g.jewelsAmount) || 0;
+        const giftLabel = combo > 1 ? `${combo}x ${giftName} gifts` : `a ${giftName} gift`;
+        const jewelNote = jewels > 0 ? `${jewels} Jewels` : '';
+        await dispatchAlert({
+          platform: 'youtube',
+          type: 'gift',
+          user: author,
+          count: combo,
+          amountDisplay: giftLabel,
+          amountNumeric: jewels,
+          message: jewelNote,
+          thumbnailUrl: g.giftUrl || '',
+        });
       }
     }
 
@@ -842,12 +889,14 @@ async function pollYouTubeOnce(liveChatId, isFirstPoll = false) {
       detail: err.message,
       liveChatId,
     };
-    ytTimer = setTimeout(() => startYouTubeConnector(), 60000);
+    ytTimer = setTimeout(() => startYouTubeConnector(false), 60000);
   }
 }
 
-async function startYouTubeConnector() {
+async function startYouTubeConnector(forceImmediateSearch = false) {
   stopYouTubeConnector();
+  if (forceImmediateSearch) lastYtSearchAt = 0;
+
   if (!config.platforms.youtube.enabled || !config.platforms.youtube.apiKey) {
     runtime.connectors.youtube = { status: 'offline', detail: 'Disabled or missing API key', liveChatId: null };
     return;
@@ -864,13 +913,13 @@ async function startYouTubeConnector() {
     console.log('[YouTube] Connected to liveChatId:', liveChatId);
     pollYouTubeOnce(liveChatId, true);
   } catch (err) {
-    const isOfflineMsg = err.message.includes('offline');
+    const isOfflineMsg = err.message.toLowerCase().includes('offline');
     runtime.connectors.youtube = {
       status: isOfflineMsg ? 'offline' : 'error',
       detail: err.message,
       liveChatId: null,
     };
-    ytTimer = setTimeout(() => startYouTubeConnector(), 60000);
+    ytTimer = setTimeout(() => startYouTubeConnector(false), 60000);
   }
 }
 
@@ -1134,7 +1183,7 @@ client.once(Events.ClientReady, async () => {
     });
   }
 
-  if (config.platforms.youtube.enabled) startYouTubeConnector();
+  if (config.platforms.youtube.enabled) startYouTubeConnector(true);
   if (config.platforms.streamelements.enabled) startStreamElementsConnector();
   if (config.platforms.kick.enabled) startKickConnector();
 });
@@ -1369,7 +1418,7 @@ app.post('/api/test-alert', requireAuth, async (req, res) => {
 app.post('/api/connectors/:name/reconnect', requireAuth, async (req, res) => {
   const name = req.params.name;
   if (name === 'youtube') {
-    await startYouTubeConnector();
+    await startYouTubeConnector(true);
   } else if (name === 'streamelements') {
     startStreamElementsConnector();
   } else if (name === 'kick') {
@@ -1408,4 +1457,4 @@ if (!DISCORD_TOKEN) {
   client.login(DISCORD_TOKEN).catch((err) => {
     console.error('[Discord] Login failed:', err.message);
   });
-}
+    }
