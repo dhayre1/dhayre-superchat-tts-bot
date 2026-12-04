@@ -1,0 +1,1185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SuperChat TTS • Command Center</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #07090f;
+      --surface: #0f131f;
+      --surface-2: #161c2e;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f3f5fa;
+      --muted: #94a0b8;
+      --accent: #6366f1;
+      --accent-glow: rgba(99, 102, 241, 0.32);
+      --green: #10b981;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --yt: #ff2b2b;
+      --se: #8b5cf6;
+      --kick: #53fc18;
+      --radius: 14px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background:
+        radial-gradient(circle at 12% 0%, rgba(99, 102, 241, 0.14), transparent 36%),
+        radial-gradient(circle at 92% 10%, rgba(16, 185, 129, 0.10), transparent 34%),
+        var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    #login-screen {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 390px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 20px;
+      padding: 32px 26px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      text-align: center;
+    }
+    .brand-mark {
+      width: 56px;
+      height: 56px;
+      border-radius: 16px;
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 26px;
+      font-weight: 800;
+      color: #fff;
+      box-shadow: 0 10px 26px var(--accent-glow);
+      margin-bottom: 16px;
+    }
+    .login-card h1 { font-size: 1.35rem; font-weight: 800; margin-bottom: 6px; }
+    .login-card p { color: var(--muted); font-size: 0.88rem; margin-bottom: 22px; }
+
+    #app { display: none; padding-bottom: 84px; }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(7, 9, 15, 0.84);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+    }
+    .topbar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand-row { display: flex; align-items: center; gap: 11px; }
+    .bot-avatar {
+      width: 38px;
+      height: 38px;
+      border-radius: 11px;
+      background: linear-gradient(135deg, #6366f1, #10b981);
+      object-fit: cover;
+      border: 1px solid var(--border-strong);
+    }
+    .brand-title { font-size: 0.98rem; font-weight: 800; letter-spacing: -0.01em; }
+    .brand-sub { font-size: 0.76rem; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .dot.online { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.offline { background: #64748b; }
+    .dot.error { background: var(--red); box-shadow: 0 0 8px var(--red); }
+    .dot.connecting { background: var(--amber); }
+
+    .status-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .container { max-width: 1120px; margin: 0 auto; padding: 18px 16px; }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding-bottom: 6px;
+      margin-bottom: 18px;
+      scrollbar-width: none;
+    }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tab-btn {
+      flex: 0 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 9px 15px;
+      border-radius: 11px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .tab-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      box-shadow: 0 6px 18px var(--accent-glow);
+    }
+
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; animation: fadeIn 0.18s ease; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+    }
+    .kpi-label { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
+    .kpi-val { font-size: 1.45rem; font-weight: 800; margin-top: 4px; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .card-title { font-size: 0.98rem; font-weight: 700; }
+    .card-sub { font-size: 0.79rem; color: var(--muted); margin-top: 2px; }
+
+    .field { margin-bottom: 13px; }
+    .field label {
+      display: block;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    input[type="text"],
+    input[type="password"],
+    input[type="number"],
+    input[type="url"],
+    select,
+    textarea {
+      width: 100%;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--text);
+      padding: 10px 12px;
+      font-family: inherit;
+      font-size: 0.88rem;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+    textarea { resize: vertical; min-height: 70px; }
+
+    .row { display: flex; gap: 10px; flex-wrap: wrap; }
+    .row > * { flex: 1 1 140px; }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 10px;
+    }
+    .toggle-row span { font-size: 0.86rem; font-weight: 600; }
+    .switch { position: relative; display: inline-block; width: 44px; height: 24px; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; cursor: pointer; inset: 0;
+      background: #334155; border-radius: 999px; transition: 0.2s;
+    }
+    .slider:before {
+      content: ""; position: absolute; height: 18px; width: 18px;
+      left: 3px; bottom: 3px; background: #fff; border-radius: 50%; transition: 0.2s;
+    }
+    .switch input:checked + .slider { background: var(--green); }
+    .switch input:checked + .slider:before { transform: translateX(20px); }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      font-family: inherit;
+      font-size: 0.85rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.1s, opacity 0.15s;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary { background: var(--accent); color: #fff; box-shadow: 0 6px 18px var(--accent-glow); }
+    .btn-green { background: var(--green); color: #052e1c; }
+    .btn-red { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
+    .btn-ghost { background: var(--surface-2); color: var(--text); border-color: var(--border-strong); }
+    .btn-sm { padding: 7px 11px; font-size: 0.78rem; border-radius: 8px; }
+    .btn-block { width: 100%; }
+
+    .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 0.7rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .badge.youtube { background: rgba(255, 43, 43, 0.18); color: #ff6b6b; }
+    .badge.streamelements { background: rgba(139, 92, 246, 0.2); color: #c4b5fd; }
+    .badge.kick { background: rgba(83, 252, 24, 0.16); color: #53fc18; }
+    .badge.test, .badge.webhook { background: rgba(99, 102, 241, 0.2); color: #a5b4fc; }
+
+    .feed-list { display: flex; flex-direction: column; gap: 10px; }
+    .feed-item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .feed-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+    .feed-user { font-weight: 700; font-size: 0.9rem; }
+    .feed-amt { font-weight: 800; color: var(--amber); font-size: 0.86rem; }
+    .feed-msg { color: var(--muted); font-size: 0.84rem; word-break: break-word; }
+    .feed-time { font-size: 0.72rem; color: #64748b; margin-top: 4px; }
+
+    .sfx-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .sfx-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 12px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .sfx-card.selected {
+      border-color: var(--accent);
+      background: rgba(99, 102, 241, 0.14);
+    }
+    .sfx-card .name { font-weight: 700; font-size: 0.85rem; margin-bottom: 6px; }
+
+    .range-wrap { display: flex; align-items: center; gap: 10px; }
+    .range-wrap input[type="range"] { flex: 1; accent-color: var(--accent); }
+    .range-val { min-width: 44px; text-align: right; font-weight: 700; font-size: 0.82rem; }
+
+    #toast {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%) translateY(20px);
+      background: #1e293b;
+      color: #fff;
+      border: 1px solid var(--border-strong);
+      padding: 10px 18px;
+      border-radius: 999px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.22s ease;
+      z-index: 99;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+    }
+    #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    .code-box {
+      background: #05070c;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 0.78rem;
+      color: #a5b4fc;
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <div id="login-screen">
+    <div class="login-card">
+      <div class="brand-mark">SC</div>
+      <h1>SuperChat TTS Studio</h1>
+      <p>Sign in with your Dashboard Password to control live Voice Channel alerts.</p>
+      <div class="field" style="text-align:left;">
+        <label>Dashboard Password</label>
+        <input type="password" id="login-pass" placeholder="Enter password..." />
+      </div>
+      <button class="btn btn-primary btn-block" onclick="doLogin()">Unlock Dashboard</button>
+      <p id="login-err" style="color:#f87171;margin-top:12px;margin-bottom:0;font-size:0.82rem;"></p>
+    </div>
+  </div>
+
+  <div id="app">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-row">
+          <img id="bot-avatar" class="bot-avatar" alt="Bot" />
+          <div>
+            <div class="brand-title" id="bot-name">SuperChat TTS</div>
+            <div class="brand-sub">
+              <span class="dot offline" id="bot-dot"></span>
+              <span id="vc-label">Not connected to VC</span>
+            </div>
+          </div>
+        </div>
+        <div class="status-pills">
+          <span class="pill"><span class="dot offline" id="dot-yt"></span> YouTube</span>
+          <span class="pill"><span class="dot offline" id="dot-se"></span> SE</span>
+          <span class="pill"><span class="dot offline" id="dot-kick"></span> Kick</span>
+          <button class="btn btn-ghost btn-sm" onclick="logout()">Logout</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <nav class="tabs">
+        <button class="tab-btn active" onclick="switchTab('overview', this)">Overview &amp; Test</button>
+        <button class="tab-btn" onclick="switchTab('discord', this)">Discord &amp; Voice</button>
+        <button class="tab-btn" onclick="switchTab('audio', this)">SFX &amp; TTS Studio</button>
+        <button class="tab-btn" onclick="switchTab('platforms', this)">Platforms</button>
+        <button class="tab-btn" onclick="switchTab('feed', this)">Live Feed &amp; Queue</button>
+      </nav>
+
+      <section id="tab-overview" class="tab-panel active">
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="kpi-label">Total Alerts</div>
+            <div class="kpi-val" id="kpi-total">0</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">In Voice Queue</div>
+            <div class="kpi-val" id="kpi-queue">0</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Voice Status</div>
+            <div class="kpi-val" id="kpi-vc" style="font-size:1.05rem;margin-top:8px;">Idle</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Uptime</div>
+            <div class="kpi-val" id="kpi-uptime" style="font-size:1.15rem;margin-top:7px;">0m</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Live Voice Controls</div>
+                <div class="card-sub">Quick actions for your active stream</div>
+              </div>
+            </div>
+            <div class="row" style="margin-bottom:10px;">
+              <button class="btn btn-green" onclick="joinVC()">Join Voice Channel</button>
+              <button class="btn btn-red" onclick="leaveVC()">Leave VC</button>
+            </div>
+            <div class="row">
+              <button class="btn btn-ghost" onclick="skipAlert()">Skip Current</button>
+              <button class="btn btn-ghost" id="btn-pause" onclick="togglePause()">Pause Queue</button>
+              <button class="btn btn-red" onclick="clearQueue()">Clear Queue</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Live Alert Simulator</div>
+                <div class="card-sub">Plays real Intro SFX + TTS in VC &amp; posts embed</div>
+              </div>
+            </div>
+            <div class="row">
+              <div class="field">
+                <label>Platform</label>
+                <select id="test-platform">
+                  <option value="youtube">YouTube Live</option>
+                  <option value="streamelements">StreamElements</option>
+                  <option value="kick">Kick</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Event Type</label>
+                <select id="test-type">
+                  <option value="superchat">Super Chat</option>
+                  <option value="tip">Tip / Donation</option>
+                  <option value="membership">New Membership</option>
+                  <option value="giftedsub">Gifted Subs</option>
+                  <option value="subscription">Kick Sub</option>
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <div class="field">
+                <label>Viewer Name</label>
+                <input type="text" id="test-user" value="Siscalling Army Fan" />
+              </div>
+              <div class="field">
+                <label>Amount Display</label>
+                <input type="text" id="test-amount" value="₹500" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Viewer Message</label>
+              <input type="text" id="test-msg" value="OP gameplay bhai! Agla match custom room banao!" />
+            </div>
+            <button class="btn btn-primary btn-block" onclick="fireTestAlert()">Fire Live Test Alert</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-discord" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Discord Server &amp; Channels</div>
+              <div class="card-sub">Choose where the bot speaks and posts embeds</div>
+            </div>
+          </div>
+          <div class="field">
+            <label>Discord Server</label>
+            <select id="cfg-guild" onchange="populateChannels()"></select>
+          </div>
+          <div class="row">
+            <div class="field">
+              <label>Voice Channel (for SFX + TTS)</label>
+              <select id="cfg-vc"></select>
+            </div>
+            <div class="field">
+              <label>Text Channel (for Alert Embeds)</label>
+              <select id="cfg-tc"></select>
+            </div>
+          </div>
+
+          <div class="toggle-row">
+            <span>Play Intro SFX + TTS in Voice Channel</span>
+            <label class="switch"><input type="checkbox" id="cfg-enable-vc" /><span class="slider"></span></label>
+          </div>
+          <div class="toggle-row">
+            <span>Post Rich Alert Embeds in Text Channel</span>
+            <label class="switch"><input type="checkbox" id="cfg-enable-embed" /><span class="slider"></span></label>
+          </div>
+          <div class="toggle-row">
+            <span>Auto-Rejoin Voice Channel on Restart</span>
+            <label class="switch"><input type="checkbox" id="cfg-autorejoin" /><span class="slider"></span></label>
+          </div>
+
+          <div class="row">
+            <div class="field">
+              <label>Embed Footer Brand</label>
+              <input type="text" id="cfg-brand" placeholder="SuperChat TTS Alerts" />
+            </div>
+            <div class="field">
+              <label>Bot Presence Status</label>
+              <input type="text" id="cfg-status" placeholder="Super Chats & Alerts" />
+            </div>
+          </div>
+
+          <div class="row">
+            <button class="btn btn-primary" onclick="saveDiscordSettings()">Save Discord Settings</button>
+            <button class="btn btn-green" onclick="joinVC()">Save &amp; Join Selected VC</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-audio" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Intro Sound Effect</div>
+              <div class="card-sub">Plays automatically right before the TTS reads each Super Chat</div>
+            </div>
+          </div>
+          <div class="sfx-grid" id="sfx-grid">
+            <div class="sfx-card" data-sfx="fanfare" onclick="selectSfx('fanfare')">
+              <div class="name">Royal Fanfare</div>
+              <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();previewSfx('fanfare')">Preview</button>
+            </div>
+            <div class="sfx-card" data-sfx="chime" onclick="selectSfx('chime')">
+              <div class="name">Crystal Chime</div>
+              <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();previewSfx('chime')">Preview</button>
+            </div>
+            <div class="sfx-card" data-sfx="coin" onclick="selectSfx('coin')">
+              <div class="name">Gaming Coin</div>
+              <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();previewSfx('coin')">Preview</button>
+            </div>
+            <div class="sfx-card" data-sfx="neon" onclick="selectSfx('neon')">
+              <div class="name">Neon Drop</div>
+              <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();previewSfx('neon')">Preview</button>
+            </div>
+            <div class="sfx-card" data-sfx="custom" onclick="selectSfx('custom')">
+              <div class="name">Custom URL</div>
+              <span style="font-size:0.72rem;color:var(--muted);">MP3 / WAV</span>
+            </div>
+            <div class="sfx-card" data-sfx="none" onclick="selectSfx('none')">
+              <div class="name">No SFX</div>
+              <span style="font-size:0.72rem;color:var(--muted);">TTS Only</span>
+            </div>
+          </div>
+
+          <div class="field" id="custom-sfx-wrap" style="display:none;">
+            <label>Custom Intro Sound Direct URL (.mp3 or .wav)</label>
+            <input type="url" id="cfg-custom-sfx" placeholder="https://example.com/my-alert-sound.mp3" />
+          </div>
+
+          <div class="row">
+            <div class="field">
+              <label>Intro SFX Volume</label>
+              <div class="range-wrap">
+                <input type="range" id="cfg-sfx-vol" min="0" max="150" value="90" oninput="document.getElementById('val-sfx-vol').textContent=this.value+'%'" />
+                <span class="range-val" id="val-sfx-vol">90%</span>
+              </div>
+            </div>
+            <div class="field">
+              <label>TTS Voice Volume</label>
+              <div class="range-wrap">
+                <input type="range" id="cfg-tts-vol" min="0" max="150" value="100" oninput="document.getElementById('val-tts-vol').textContent=this.value+'%'" />
+                <span class="range-val" id="val-tts-vol">100%</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">TTS Voice, Templates &amp; Moderation</div>
+              <div class="card-sub">Use {user}, {amount}, {message}, {platform}, {count}</div>
+            </div>
+          </div>
+          <div class="row">
+            <div class="field">
+              <label>TTS Voice Language</label>
+              <select id="cfg-tts-lang">
+                <option value="en-IN">English (India) — Best for Hinglish</option>
+                <option value="hi">Hindi (हिन्दी)</option>
+                <option value="en-US">English (US)</option>
+                <option value="en-GB">English (UK)</option>
+                <option value="mr">Marathi</option>
+                <option value="ta">Tamil</option>
+                <option value="te">Telugu</option>
+                <option value="bn">Bengali</option>
+                <option value="es">Spanish</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Min Super Chat / Tip Amount</label>
+              <input type="number" id="cfg-min-amt" min="0" value="0" />
+            </div>
+            <div class="field">
+              <label>Max TTS Characters</label>
+              <input type="number" id="cfg-max-chars" min="40" max="500" value="240" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Super Chat Announcement Template</label>
+            <input type="text" id="tpl-superchat" />
+          </div>
+          <div class="field">
+            <label>Tip / Donation Template</label>
+            <input type="text" id="tpl-tip" />
+          </div>
+          <div class="field">
+            <label>Membership / Sub Template</label>
+            <input type="text" id="tpl-membership" />
+          </div>
+          <div class="field">
+            <label>Gifted Subs Template</label>
+            <input type="text" id="tpl-giftedsub" />
+          </div>
+          <div class="field">
+            <label>Banned Words (comma-separated, replaced with "beep")</label>
+            <input type="text" id="cfg-banned" placeholder="spamword1, badword2" />
+          </div>
+
+          <button class="btn btn-primary btn-block" onclick="saveAudioSettings()">Save SFX &amp; TTS Settings</button>
+        </div>
+      </section>
+
+      <section id="tab-platforms" class="tab-panel">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title"><span class="badge youtube">YouTube Live</span></div>
+                <div class="card-sub" id="yt-detail">Not connected</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="plat-yt-en" /><span class="slider"></span></label>
+            </div>
+            <div class="field">
+              <label>YouTube Data API v3 Key</label>
+              <input type="password" id="plat-yt-key" placeholder="AIzaSy..." />
+            </div>
+            <div class="field">
+              <label>Live Video ID (recommended, e.g. dQw4w9WgXcQ)</label>
+              <input type="text" id="plat-yt-vid" placeholder="Paste current stream video ID" />
+            </div>
+            <div class="field">
+              <label>OR Channel ID (auto-finds live stream)</label>
+              <input type="text" id="plat-yt-chan" placeholder="UC..." />
+            </div>
+            <button class="btn btn-primary btn-block" onclick="saveAndReconnect('youtube')">Save &amp; Connect YouTube</button>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title"><span class="badge streamelements">StreamElements</span></div>
+                <div class="card-sub" id="se-detail">Not connected</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="plat-se-en" /><span class="slider"></span></label>
+            </div>
+            <div class="field">
+              <label>StreamElements JWT Token</label>
+              <input type="password" id="plat-se-jwt" placeholder="Account → Channels → Show Secrets → JWT Token" />
+            </div>
+            <p style="font-size:0.78rem;color:var(--muted);margin-bottom:14px;">
+              Listens in real time for Tips, YouTube Super Chats, Memberships, and StreamElements Test Events.
+            </p>
+            <button class="btn btn-primary btn-block" onclick="saveAndReconnect('streamelements')">Save &amp; Connect StreamElements</button>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title"><span class="badge kick">Kick</span></div>
+                <div class="card-sub" id="kick-detail">Not connected</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="plat-kick-en" /><span class="slider"></span></label>
+            </div>
+            <div class="field">
+              <label>Kick Channel Username</label>
+              <input type="text" id="plat-kick-chan" placeholder="e.g. siscallingff" />
+            </div>
+            <div class="field">
+              <label>Kick Chatroom ID (optional fallback if Cloudflare blocks lookup)</label>
+              <input type="text" id="plat-kick-room" placeholder="e.g. 12345678" />
+            </div>
+            <button class="btn btn-primary btn-block" onclick="saveAndReconnect('kick')">Save &amp; Connect Kick</button>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title"><span class="badge webhook">Custom Webhook</span></div>
+                <div class="card-sub">For UPI / Paytm / GPay Android forwarders</div>
+              </div>
+            </div>
+            <div class="field">
+              <label>POST Endpoint URL</label>
+              <div class="code-box" id="webhook-url"></div>
+            </div>
+            <div class="field">
+              <label>Header: x-webhook-secret</label>
+              <div class="code-box" id="webhook-secret"></div>
+            </div>
+            <button class="btn btn-ghost btn-block" onclick="copyWebhook()">Copy Webhook URL</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-feed" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Recent Stream Alerts</div>
+              <div class="card-sub">Tap Replay to re-announce any alert in Voice Channel</div>
+            </div>
+            <button class="btn btn-ghost btn-sm" onclick="fetchState()">Refresh</button>
+          </div>
+          <div class="feed-list" id="feed-list">
+            <p style="color:var(--muted);font-size:0.86rem;">No alerts yet. Send a test alert from the Overview tab!</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    let authPass = localStorage.getItem('sc_tts_pass') || '';
+    let state = null;
+    let selectedSfx = 'fanfare';
+    let pollTimer = null;
+    let hydratedOnce = false;
+
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      setTimeout(() => el.classList.remove('show'), 2600);
+    }
+
+    async function api(url, method = 'GET', body = null) {
+      const opts = {
+        method,
+        headers: { 'Content-Type': 'application/json', 'x-dashboard-pass': authPass },
+      };
+      if (body !== null) opts.body = JSON.stringify(body);
+      const res = await fetch(url, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function doLogin() {
+      const pass = document.getElementById('login-pass').value.trim();
+      const errEl = document.getElementById('login-err');
+      errEl.textContent = '';
+      try {
+        const res = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: pass }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Login failed');
+        authPass = pass;
+        localStorage.setItem('sc_tts_pass', pass);
+        showApp();
+      } catch (err) {
+        errEl.textContent = err.message;
+      }
+    }
+
+    function logout() {
+      localStorage.removeItem('sc_tts_pass');
+      authPass = '';
+      if (pollTimer) clearInterval(pollTimer);
+      document.getElementById('app').style.display = 'none';
+      document.getElementById('login-screen').style.display = 'flex';
+    }
+
+    function showApp() {
+      document.getElementById('login-screen').style.display = 'none';
+      document.getElementById('app').style.display = 'block';
+      fetchState(true);
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(() => fetchState(false), 5000);
+    }
+
+    function switchTab(id, btn) {
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+      document.getElementById('tab-' + id).classList.add('active');
+      if (btn) btn.classList.add('active');
+    }
+
+    function setDot(id, status) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.className = 'dot ' + (status === 'connected' || status === 'online' ? 'online' : status === 'connecting' ? 'connecting' : status === 'error' ? 'error' : 'offline');
+    }
+
+    function formatUptime(sec) {
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      return h > 0 ? `${h}h ${m}m` : `${m}m`;
+    }
+
+    async function fetchState(forceHydrate = false) {
+      try {
+        state = await api('/api/state');
+        renderLiveStatus();
+        if (!hydratedOnce || forceHydrate) {
+          hydrateForms();
+          hydratedOnce = true;
+        }
+      } catch (err) {
+        if (err.message.includes('Unauthorized')) logout();
+      }
+    }
+
+    function renderLiveStatus() {
+      if (!state) return;
+      document.getElementById('bot-name').textContent = state.bot.tag || 'SuperChat TTS';
+      if (state.bot.avatar) document.getElementById('bot-avatar').src = state.bot.avatar;
+      setDot('bot-dot', state.bot.ready ? 'online' : 'offline');
+      document.getElementById('vc-label').textContent = state.bot.connectedVC
+        ? `In VC: ${state.bot.connectedVcName}`
+        : 'Not connected to VC';
+
+      setDot('dot-yt', state.connectors.youtube.status);
+      setDot('dot-se', state.connectors.streamelements.status);
+      setDot('dot-kick', state.connectors.kick.status);
+
+      document.getElementById('yt-detail').textContent = state.connectors.youtube.detail;
+      document.getElementById('se-detail').textContent = state.connectors.streamelements.detail;
+      document.getElementById('kick-detail').textContent = state.connectors.kick.detail;
+
+      document.getElementById('kpi-total').textContent = state.stats.totalAlerts;
+      document.getElementById('kpi-queue').textContent = state.stats.queueLength;
+      document.getElementById('kpi-vc').textContent = state.stats.isPlaying
+        ? 'Speaking...'
+        : state.stats.isPaused
+        ? 'Paused'
+        : state.bot.connectedVC
+        ? 'Ready in VC'
+        : 'Not in VC';
+      document.getElementById('kpi-uptime').textContent = formatUptime(state.bot.uptimeSec);
+      document.getElementById('btn-pause').textContent = state.stats.isPaused ? 'Resume Queue' : 'Pause Queue';
+
+      document.getElementById('webhook-url').textContent = `${location.origin}/api/webhook`;
+      document.getElementById('webhook-secret').textContent = state.webhookSecret;
+
+      renderFeed();
+    }
+
+    function hydrateForms() {
+      const cfg = state.config;
+      const guildSel = document.getElementById('cfg-guild');
+      guildSel.innerHTML = '';
+      if (state.guilds.length === 0) {
+        guildSel.innerHTML = '<option value="">No Discord servers found</option>';
+      } else {
+        state.guilds.forEach((g) => {
+          const opt = document.createElement('option');
+          opt.value = g.id;
+          opt.textContent = g.name;
+          if (g.id === cfg.discord.guildId) opt.selected = true;
+          guildSel.appendChild(opt);
+        });
+      }
+      populateChannels();
+
+      document.getElementById('cfg-enable-vc').checked = Boolean(cfg.discord.enableVoiceTTS);
+      document.getElementById('cfg-enable-embed').checked = Boolean(cfg.discord.enableTextEmbed);
+      document.getElementById('cfg-autorejoin').checked = Boolean(cfg.discord.autoRejoinVC);
+      document.getElementById('cfg-brand').value = cfg.bot.embedBrand || '';
+      document.getElementById('cfg-status').value = cfg.bot.statusText || '';
+
+      selectSfx(cfg.audio.introSfx || 'fanfare');
+      document.getElementById('cfg-custom-sfx').value = cfg.audio.customSfxUrl || '';
+      const sfxPct = Math.round((cfg.audio.sfxVolume ?? 0.9) * 100);
+      const ttsPct = Math.round((cfg.audio.ttsVolume ?? 1.0) * 100);
+      document.getElementById('cfg-sfx-vol').value = sfxPct;
+      document.getElementById('val-sfx-vol').textContent = sfxPct + '%';
+      document.getElementById('cfg-tts-vol').value = ttsPct;
+      document.getElementById('val-tts-vol').textContent = ttsPct + '%';
+      document.getElementById('cfg-tts-lang').value = cfg.audio.ttsLang || 'en-IN';
+      document.getElementById('cfg-min-amt').value = cfg.audio.minAmount || 0;
+      document.getElementById('cfg-max-chars').value = cfg.audio.maxTtsChars || 240;
+      document.getElementById('cfg-banned').value = (cfg.audio.bannedWords || []).join(', ');
+
+      document.getElementById('tpl-superchat').value = cfg.templates.superchat || '';
+      document.getElementById('tpl-tip').value = cfg.templates.tip || '';
+      document.getElementById('tpl-membership').value = cfg.templates.membership || '';
+      document.getElementById('tpl-giftedsub').value = cfg.templates.giftedsub || '';
+
+      document.getElementById('plat-yt-en').checked = Boolean(cfg.platforms.youtube.enabled);
+      document.getElementById('plat-yt-key').value = cfg.platforms.youtube.apiKey || '';
+      document.getElementById('plat-yt-vid').value = cfg.platforms.youtube.videoId || '';
+      document.getElementById('plat-yt-chan').value = cfg.platforms.youtube.channelId || '';
+
+      document.getElementById('plat-se-en').checked = Boolean(cfg.platforms.streamelements.enabled);
+      document.getElementById('plat-se-jwt').value = cfg.platforms.streamelements.jwtToken || '';
+
+      document.getElementById('plat-kick-en').checked = Boolean(cfg.platforms.kick.enabled);
+      document.getElementById('plat-kick-chan').value = cfg.platforms.kick.channel || '';
+      document.getElementById('plat-kick-room').value = cfg.platforms.kick.chatroomId || '';
+    }
+
+    function populateChannels() {
+      if (!state) return;
+      const guildId = document.getElementById('cfg-guild').value;
+      const guild = state.guilds.find((g) => g.id === guildId);
+      const vcSel = document.getElementById('cfg-vc');
+      const tcSel = document.getElementById('cfg-tc');
+      vcSel.innerHTML = '';
+      tcSel.innerHTML = '';
+
+      if (!guild) return;
+      guild.voiceChannels.forEach((c) => {
+        const opt = document.createElement('option');
+        opt.value = c.id;
+        opt.textContent = '🔊 ' + c.name;
+        if (c.id === state.config.discord.voiceChannelId) opt.selected = true;
+        vcSel.appendChild(opt);
+      });
+      guild.textChannels.forEach((c) => {
+        const opt = document.createElement('option');
+        opt.value = c.id;
+        opt.textContent = '# ' + c.name;
+        if (c.id === state.config.discord.textChannelId) opt.selected = true;
+        tcSel.appendChild(opt);
+      });
+    }
+
+    function selectSfx(name) {
+      selectedSfx = name;
+      document.querySelectorAll('.sfx-card').forEach((el) => {
+        el.classList.toggle('selected', el.dataset.sfx === name);
+      });
+      document.getElementById('custom-sfx-wrap').style.display = name === 'custom' ? 'block' : 'none';
+    }
+
+    function previewSfx(name) {
+      const audio = new Audio('/sfx/' + name);
+      audio.volume = Math.min(1, Number(document.getElementById('cfg-sfx-vol').value) / 100);
+      audio.play().catch(() => toast('Tap again to allow audio preview'));
+    }
+
+    async function saveDiscordSettings() {
+      try {
+        await api('/api/config', 'POST', {
+          bot: {
+            embedBrand: document.getElementById('cfg-brand').value.trim(),
+            statusText: document.getElementById('cfg-status').value.trim(),
+          },
+          discord: {
+            guildId: document.getElementById('cfg-guild').value,
+            voiceChannelId: document.getElementById('cfg-vc').value,
+            textChannelId: document.getElementById('cfg-tc').value,
+            enableVoiceTTS: document.getElementById('cfg-enable-vc').checked,
+            enableTextEmbed: document.getElementById('cfg-enable-embed').checked,
+            autoRejoinVC: document.getElementById('cfg-autorejoin').checked,
+          },
+        });
+        toast('Discord settings saved!');
+        fetchState();
+      } catch (err) {
+        toast('Error: ' + err.message);
+      }
+    }
+
+    async function saveAudioSettings() {
+      try {
+        const banned = document
+          .getElementById('cfg-banned')
+          .value.split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+        await api('/api/config', 'POST', {
+          audio: {
+            introSfx: selectedSfx,
+            customSfxUrl: document.getElementById('cfg-custom-sfx').value.trim(),
+            sfxVolume: Number(document.getElementById('cfg-sfx-vol').value) / 100,
+            ttsVolume: Number(document.getElementById('cfg-tts-vol').value) / 100,
+            ttsLang: document.getElementById('cfg-tts-lang').value,
+            minAmount: Number(document.getElementById('cfg-min-amt').value) || 0,
+            maxTtsChars: Number(document.getElementById('cfg-max-chars').value) || 240,
+            bannedWords: banned,
+          },
+          templates: {
+            superchat: document.getElementById('tpl-superchat').value.trim(),
+            tip: document.getElementById('tpl-tip').value.trim(),
+            membership: document.getElementById('tpl-membership').value.trim(),
+            giftedsub: document.getElementById('tpl-giftedsub').value.trim(),
+          },
+        });
+        toast('SFX & TTS settings saved!');
+      } catch (err) {
+        toast('Error: ' + err.message);
+      }
+    }
+
+    async function saveAndReconnect(platform) {
+      try {
+        const payload = { platforms: {} };
+        if (platform === 'youtube') {
+          payload.platforms.youtube = {
+            enabled: document.getElementById('plat-yt-en').checked,
+            apiKey: document.getElementById('plat-yt-key').value.trim(),
+            videoId: document.getElementById('plat-yt-vid').value.trim(),
+            channelId: document.getElementById('plat-yt-chan').value.trim(),
+          };
+        } else if (platform === 'streamelements') {
+          payload.platforms.streamelements = {
+            enabled: document.getElementById('plat-se-en').checked,
+            jwtToken: document.getElementById('plat-se-jwt').value.trim(),
+          };
+        } else if (platform === 'kick') {
+          payload.platforms.kick = {
+            enabled: document.getElementById('plat-kick-en').checked,
+            channel: document.getElementById('plat-kick-chan').value.trim(),
+            chatroomId: document.getElementById('plat-kick-room').value.trim(),
+          };
+        }
+        await api('/api/config', 'POST', payload);
+        await api(`/api/connectors/${platform}/reconnect`, 'POST');
+        toast(`Updated ${platform} connector!`);
+        fetchState();
+      } catch (err) {
+        toast('Error: ' + err.message);
+      }
+    }
+
+    async function joinVC() {
+      try {
+        const guildId = document.getElementById('cfg-guild').value || state?.config?.discord?.guildId;
+        const voiceChannelId = document.getElementById('cfg-vc').value || state?.config?.discord?.voiceChannelId;
+        const res = await api('/api/voice/join', 'POST', { guildId, voiceChannelId });
+        toast(`Joined #${res.channelName}!`);
+        fetchState();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+
+    async function leaveVC() {
+      await api('/api/voice/leave', 'POST');
+      toast('Left Voice Channel');
+      fetchState();
+    }
+
+    async function skipAlert() {
+      await api('/api/queue/skip', 'POST');
+      toast('Skipped current alert');
+      fetchState();
+    }
+
+    async function togglePause() {
+      const res = await api('/api/queue/pause', 'POST');
+      toast(res.isPaused ? 'Queue paused' : 'Queue resumed');
+      fetchState();
+    }
+
+    async function clearQueue() {
+      await api('/api/queue/clear', 'POST');
+      toast('Queue cleared');
+      fetchState();
+    }
+
+    async function fireTestAlert() {
+      try {
+        const amountStr = document.getElementById('test-amount').value.trim();
+        const num = Number(amountStr.replace(/[^0-9.]/g, '')) || 0;
+        await api('/api/test-alert', 'POST', {
+          platform: document.getElementById('test-platform').value,
+          type: document.getElementById('test-type').value,
+          user: document.getElementById('test-user').value.trim(),
+          amountDisplay: amountStr,
+          amountNumeric: num,
+          message: document.getElementById('test-msg').value.trim(),
+        });
+        toast('Live Test Alert sent!');
+        fetchState();
+      } catch (err) {
+        toast('Error: ' + err.message);
+      }
+    }
+
+    async function replayAlert(index) {
+      const a = state?.history?.[index];
+      if (!a) return;
+      await api('/api/test-alert', 'POST', a);
+      toast(`Replaying ${a.user}'s alert!`);
+      fetchState();
+    }
+
+    function escapeHtml(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function renderFeed() {
+      const wrap = document.getElementById('feed-list');
+      if (!state?.history?.length) {
+        wrap.innerHTML = '<p style="color:var(--muted);font-size:0.86rem;">No alerts yet. Send a test alert from the Overview tab!</p>';
+        return;
+      }
+      wrap.innerHTML = state.history
+        .map(
+          (a, idx) => `
+        <div class="feed-item">
+          <div>
+            <div class="feed-meta">
+              <span class="badge ${escapeHtml(a.platform)}">${escapeHtml(a.platform)}</span>
+              <span class="feed-user">${escapeHtml(a.user)}</span>
+              ${a.amountDisplay ? `<span class="feed-amt">${escapeHtml(a.amountDisplay)}</span>` : ''}
+            </div>
+            ${a.message ? `<div class="feed-msg">${escapeHtml(a.message)}</div>` : ''}
+            <div class="feed-time">${new Date(a.timestamp).toLocaleTimeString()} • ${escapeHtml(a.type)}</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" onclick="replayAlert(${idx})">Replay</button>
+        </div>`
+        )
+        .join('');
+    }
+
+    function copyWebhook() {
+      const url = document.getElementById('webhook-url').textContent;
+      navigator.clipboard?.writeText(url).then(() => toast('Webhook URL copied!'));
+    }
+
+    if (authPass) {
+      api('/api/state')
+        .then(() => showApp())
+        .catch(() => {
+          localStorage.removeItem('sc_tts_pass');
+          authPass = '';
+        });
+    }
+  </script>
+</body>
+</html>
