@@ -192,6 +192,7 @@
       justify-content: space-between;
       gap: 10px;
       margin-bottom: 14px;
+      flex-wrap: wrap;
     }
     .card-title { font-size: 0.98rem; font-weight: 700; }
     .card-sub { font-size: 0.79rem; color: var(--muted); margin-top: 2px; }
@@ -404,6 +405,7 @@
         <button class="tab-btn" onclick="switchTab('discord', this)">Discord &amp; Voice</button>
         <button class="tab-btn" onclick="switchTab('audio', this)">SFX &amp; TTS Studio</button>
         <button class="tab-btn" onclick="switchTab('platforms', this)">Platforms</button>
+        <button class="tab-btn" onclick="switchTab('earnings', this)">Earnings &amp; History</button>
         <button class="tab-btn" onclick="switchTab('feed', this)">Live Feed &amp; Queue</button>
       </nav>
 
@@ -676,8 +678,8 @@
               <input type="password" id="plat-yt-key" placeholder="AIzaSy..." />
             </div>
             <div class="field">
-              <label>Live Video ID (recommended, e.g. dQw4w9WgXcQ)</label>
-              <input type="text" id="plat-yt-vid" placeholder="Paste current stream video ID" />
+              <label>Live Video ID (optional, e.g. dQw4w9WgXcQ)</label>
+              <input type="text" id="plat-yt-vid" placeholder="Leave blank to auto-detect" />
             </div>
             <div class="field">
               <label>OR Channel ID (auto-finds live stream)</label>
@@ -714,11 +716,11 @@
             </div>
             <div class="field">
               <label>Kick Channel Username</label>
-              <input type="text" id="plat-kick-chan" placeholder="e.g. siscallingff" />
+              <input type="text" id="plat-kick-chan" placeholder="e.g. vishnurajputgaming" />
             </div>
             <div class="field">
-              <label>Kick Chatroom ID (optional fallback if Cloudflare blocks lookup)</label>
-              <input type="text" id="plat-kick-room" placeholder="e.g. 12345678" />
+              <label>Kick Chatroom ID (optional fallback)</label>
+              <input type="text" id="plat-kick-room" placeholder="e.g. 125884884" />
             </div>
             <button class="btn btn-primary btn-block" onclick="saveAndReconnect('kick')">Save &amp; Connect Kick</button>
           </div>
@@ -739,6 +741,67 @@
               <div class="code-box" id="webhook-secret"></div>
             </div>
             <button class="btn btn-ghost btn-block" onclick="copyWebhook()">Copy Webhook URL</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-earnings" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Current Live Stream Calculator</div>
+              <div class="card-sub" id="cur-sess-title">Live Stream Session</div>
+            </div>
+            <div class="row" style="flex:0 0 auto;gap:8px;">
+              <button class="btn btn-ghost btn-sm" onclick="downloadSessionCsv('current')">Download CSV</button>
+              <button class="btn btn-primary btn-sm" onclick="finalizeSession()">End &amp; Save Stream</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi">
+              <div class="kpi-label">Super Chats</div>
+              <div class="kpi-val" id="earn-sc-total" style="font-size:1.15rem;color:#fbbf24;">₹0</div>
+              <div class="card-sub" id="earn-sc-count">0 Super Chats</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Jewels &amp; Gifts</div>
+              <div class="kpi-val" id="earn-jewels" style="font-size:1.15rem;color:#f59e0b;">0 Jewels</div>
+              <div class="card-sub" id="earn-gifts-count">0 gifts (~$0)</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Memberships &amp; Tips</div>
+              <div class="kpi-val" id="earn-subs" style="font-size:1.15rem;color:#34d399;">0 Subs</div>
+              <div class="card-sub" id="earn-tips">Tips: None</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Top Supporter</div>
+              <div class="kpi-val" id="earn-top" style="font-size:1.05rem;margin-top:8px;">—</div>
+              <div class="card-sub" id="earn-gifts-breakdown">No gifts yet</div>
+            </div>
+          </div>
+
+          <div class="row" style="margin-bottom:12px;">
+            <button class="btn btn-ghost btn-sm" onclick="setEarnFilter('all')">All</button>
+            <button class="btn btn-ghost btn-sm" onclick="setEarnFilter('superchat')">Super Chats</button>
+            <button class="btn btn-ghost btn-sm" onclick="setEarnFilter('gift')">Jewels &amp; Gifts</button>
+            <button class="btn btn-ghost btn-sm" onclick="setEarnFilter('other')">Memberships &amp; Tips</button>
+          </div>
+
+          <div class="feed-list" id="earn-items-list">
+            <p style="color:var(--muted);font-size:0.86rem;">No live Super Chats or Jewels recorded in this session yet.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Saved Past Streams (Post-Live Totals)</div>
+              <div class="card-sub">Auto-saved after livestream ends or when you tap End &amp; Save Stream</div>
+            </div>
+          </div>
+          <div class="feed-list" id="saved-sessions-list">
+            <p style="color:var(--muted);font-size:0.86rem;">No saved stream summaries yet.</p>
           </div>
         </div>
       </section>
@@ -889,6 +952,7 @@
       document.getElementById('webhook-secret').textContent = state.webhookSecret;
 
       renderFeed();
+      renderEarnings();
     }
 
     function hydrateForms() {
@@ -1165,6 +1229,109 @@
         </div>`
         )
         .join('');
+    }
+
+    let earnFilter = 'all';
+
+    function setEarnFilter(f) {
+      earnFilter = f;
+      renderEarnings();
+    }
+
+    function fmtTotals(map) {
+      const entries = Object.entries(map || {}).filter(([, v]) => v > 0);
+      if (!entries.length) return '₹0';
+      const sym = { INR: '₹', USD: '$', EUR: '€', GBP: '£' };
+      return entries.map(([c, v]) => `${sym[c] || c + ' '}${v}`).join(' + ');
+    }
+
+    function renderEarnings() {
+      const cur = state?.currentSession;
+      if (cur && cur.summary) {
+        const s = cur.summary;
+        document.getElementById('cur-sess-title').textContent =
+          `${cur.title || 'Live Stream'} • Started ${new Date(cur.startedAt).toLocaleTimeString()}`;
+        document.getElementById('earn-sc-total').textContent = fmtTotals(s.superChatTotals);
+        document.getElementById('earn-sc-count').textContent = `${s.superChatCount} SC • ${s.superStickerCount} Stickers`;
+        document.getElementById('earn-jewels').textContent = `${s.totalJewels} Jewels`;
+        document.getElementById('earn-gifts-count').textContent = `${s.giftCount} gifts (~$${s.estimatedGiftUsd || 0})`;
+        document.getElementById('earn-subs').textContent = `${s.membershipCount + s.giftedSubsCount} Subs`;
+        document.getElementById('earn-tips').textContent = `Tips: ${fmtTotals(s.tipTotals)}`;
+        document.getElementById('earn-top').textContent = s.topSupporter || '—';
+        const gb = Object.entries(s.giftBreakdown || {}).map(([k, v]) => `${k} ×${v}`).join(' • ');
+        document.getElementById('earn-gifts-breakdown').textContent = gb || 'No gifts yet';
+
+        const listEl = document.getElementById('earn-items-list');
+        const filtered = (cur.items || []).filter((i) => {
+          if (earnFilter === 'superchat') return i.type === 'superchat' || i.type === 'supersticker';
+          if (earnFilter === 'gift') return i.type === 'gift';
+          if (earnFilter === 'other') return !['superchat', 'supersticker', 'gift'].includes(i.type);
+          return true;
+        });
+
+        if (!filtered.length) {
+          listEl.innerHTML = '<p style="color:var(--muted);font-size:0.86rem;">No matching Super Chats or Jewels in this session yet.</p>';
+        } else {
+          listEl.innerHTML = filtered
+            .map(
+              (a) => `
+            <div class="feed-item">
+              <div>
+                <div class="feed-meta">
+                  <span class="badge ${escapeHtml(a.platform)}">${escapeHtml(a.type)}</span>
+                  <span class="feed-user">${escapeHtml(a.user)}</span>
+                  ${a.amountDisplay ? `<span class="feed-amt">${escapeHtml(a.amountDisplay)}</span>` : ''}
+                </div>
+                ${a.message ? `<div class="feed-msg">${escapeHtml(a.message)}</div>` : ''}
+                <div class="feed-time">${new Date(a.timestamp).toLocaleTimeString()}</div>
+              </div>
+            </div>`
+            )
+            .join('');
+        }
+      }
+
+      const savedEl = document.getElementById('saved-sessions-list');
+      const saved = state?.savedSessions || [];
+      if (!saved.length) {
+        savedEl.innerHTML = '<p style="color:var(--muted);font-size:0.86rem;">No saved stream summaries yet.</p>';
+      } else {
+        savedEl.innerHTML = saved
+          .map((sess) => {
+            const s = sess.summary || {};
+            const gb = Object.entries(s.giftBreakdown || {}).map(([k, v]) => `${k} ×${v}`).join(', ');
+            return `
+            <div class="feed-item">
+              <div style="flex:1;">
+                <div class="feed-meta">
+                  <span class="feed-user">${escapeHtml(sess.title || 'Stream')}</span>
+                  <span class="feed-amt">${escapeHtml(fmtTotals(s.superChatTotals))}</span>
+                  <span class="badge youtube">${s.totalJewels || 0} Jewels</span>
+                </div>
+                <div class="feed-msg">
+                  SC: ${s.superChatCount || 0} • Gifts: ${s.giftCount || 0}${gb ? ` (${escapeHtml(gb)})` : ''} • Subs: ${(s.membershipCount || 0) + (s.giftedSubsCount || 0)} • Top: ${escapeHtml(s.topSupporter || 'N/A')}
+                </div>
+                <div class="feed-time">${new Date(sess.startedAt).toLocaleString()} → ${sess.endedAt ? new Date(sess.endedAt).toLocaleTimeString() : 'Saved'}</div>
+              </div>
+              <button class="btn btn-ghost btn-sm" onclick="downloadSessionCsv('${escapeHtml(sess.id)}')">CSV</button>
+            </div>`;
+          })
+          .join('');
+      }
+    }
+
+    async function finalizeSession() {
+      try {
+        await api('/api/sessions/finalize', 'POST', { postToDiscord: true });
+        toast('Stream totals calculated, saved & posted to Discord!');
+        fetchState();
+      } catch (err) {
+        toast('Error: ' + err.message);
+      }
+    }
+
+    function downloadSessionCsv(id) {
+      window.open(`/api/sessions/${encodeURIComponent(id)}/csv?pass=${encodeURIComponent(authPass)}`, '_blank');
     }
 
     function copyWebhook() {
