@@ -512,12 +512,14 @@ function getRuntime(guildId) {
       platforms: {
         youtube: {
           status: 'offline',
-          message: 'Watching for live stream...',
+          message: 'Off Stream — auto-watching for live',
           liveChatId: null,
           activeVideoId: null,
           nextPageToken: null,
           pollTimer: null,
           lastApiSearchAt: 0,
+          lastLiveCheckAt: 0,
+          lastVcRetryAt: 0,
           seenIds: new Set(),
         },
         kick: { status: 'offline', message: 'Not connected', ws: null, pingTimer: null, reconnectTimer: null },
@@ -526,6 +528,7 @@ function getRuntime(guildId) {
       autoCommentTimer: null,
       autoCommentIdx: 0,
       commandCooldowns: new Map(),
+      spamTracker: new Map(),
       session: createFreshSession(),
       activity: [],
     };
@@ -747,7 +750,8 @@ async function endServerSession(guildId) {
     }
   }
   rt.session = createFreshSession();
-  addActivity(rt, 'system', 'Stream ended & earnings saved');
+  if (rt.autoCommentTimer) { clearInterval(rt.autoCommentTimer); rt.autoCommentTimer = null; }
+  addActivity(rt, 'system', 'Stream ended — bot stopped & earnings saved');
   if (cfg.discord.autoLeaveOnEnd && rt.connection) disconnectGuildVoice(guildId);
   broadcastState();
   return entry;
@@ -856,7 +860,11 @@ async function resolveActiveLiveChat(guildId, forceApiFallback = false) {
   }
 
   const item = vData.items?.[0];
-  const chatId = item?.liveStreamingDetails?.activeLiveChatId || null;
+  const details = item?.liveStreamingDetails || {};
+  if (details.actualEndTime) {
+    return { ok: false, error: `Stream ${videoId} has already ended` };
+  }
+  const chatId = details.activeLiveChatId || null;
   if (!chatId) {
     return { ok: false, error: `Video ${videoId} has no active live chat (stream may be ended or chat disabled)` };
   }
@@ -894,7 +902,12 @@ async function sendYouTubeChatMessage(rt, text) {
   });
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
-    try { detail = (await res.json()).error?.message || detail; } catch (_) {}
+    try {
+      const errJson = await res.json();
+      const reason = errJson.error?.errors?.[0]?.reason;
+      const msg = errJson.error?.message;
+      detail = msg ? (reason ? `${msg} (${reason})` : msg) : detail;
+    } catch (_) {}
     console.warn(`[YouTube][${rt.guildId}] sendChat failed:`, detail);
     return { ok: false, error: detail };
   }
@@ -916,9 +929,98 @@ async function sendKickChatMessage(guildId, text) {
 }
 
 // ============================================================================
-// FAST CUSTOM !COMMANDS + AUTO-MOD
+// FAST CUSTOM !COMMANDS + FUZZY ANTI-SPAM & AUTO-TIMEOUT
 // ============================================================================
-async function evaluateAutoMod(guildId, platform, author, messageText, messageId) {
+function normalizeForSpam(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/(.)\1{2,}/gu, '$1$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function diceSimilarity(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 3 || b.length < 3) return a === b ? 1 : 0;
+  const bigrams = (s) => {
+    const m = new Map();
+    for (let i = 0; i < s.length - 1; i++) {
+      const g = s.slice(i, i + 2);
+      m.set(g, (m.get(g) || 0) + 1);
+    }
+    return m;
+  };
+  const ba = bigrams(a);
+  const bb = bigrams(b);
+  let overlap = 0;
+  for (const [g, cnt] of ba.entries()) {
+    const other = bb.get(g) || 0;
+    if (other > 0) overlap += Math.min(cnt, other);
+  }
+  return (2 * overlap) / ((a.length - 1) + (b.length - 1));
+}
+
+function checkFuzzySpam(rt, userKey, rawText) {
+  const now = Date.now();
+  const norm = normalizeForSpam(rawText);
+  const stripped = norm.replace(/[0-9]+/g, '').replace(/\s+/g, ' ').trim();
+  const cmp = stripped.length >= 3 ? stripped : norm;
+  const prev = (rt.spamTracker.get(userKey) || []).filter((e) => now - e.ts <= 35_000);
+  prev.push({ ts: now, cmp });
+  rt.spamTracker.set(userKey, prev);
+  if (rt.spamTracker.size > 300) {
+    for (const [k, list] of rt.spamTracker.entries()) {
+      if (!list.length || now - list[list.length - 1].ts > 45_000) rt.spamTracker.delete(k);
+    }
+  }
+  // 1) Burst flood: 5+ messages in 10 seconds
+  const recentBurst = prev.filter((e) => now - e.ts <= 10_000);
+  if (recentBurst.length >= 5) {
+    rt.spamTracker.delete(userKey);
+    return 'Rapid flood spam';
+  }
+  // 2) Repeated / near-identical spam (even with extra characters/numbers added): 3+ similar in 35s
+  if (cmp.length >= 2) {
+    let similarCount = 0;
+    for (const e of prev) {
+      if (!e.cmp) continue;
+      if (e.cmp === cmp || diceSimilarity(e.cmp, cmp) >= 0.72) similarCount += 1;
+    }
+    if (similarCount >= 3) {
+      rt.spamTracker.delete(userKey);
+      return 'Repeated spam';
+    }
+  }
+  return null;
+}
+
+async function timeoutYouTubeUser(rt, authorChannelId, durationSeconds = 300) {
+  if (!rt.platforms.youtube.liveChatId || !authorChannelId) return { ok: false, error: 'Missing liveChatId or channelId' };
+  const token = await getValidYoutubeAccessToken(rt.guildId);
+  if (!token) return { ok: false, error: 'YouTube Mod OAuth not connected' };
+  const res = await fetch('https://www.googleapis.com/youtube/v3/liveChat/bans?part=snippet', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      snippet: {
+        liveChatId: rt.platforms.youtube.liveChatId,
+        type: 'temporary',
+        banDurationSeconds: Math.max(10, Math.min(86400, Number(durationSeconds || 300))),
+        bannedUserDetails: { channelId: authorChannelId },
+      },
+    }),
+  });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try { detail = (await res.json()).error?.message || detail; } catch (_) {}
+    return { ok: false, error: detail };
+  }
+  return { ok: true };
+}
+
+async function evaluateAutoMod(guildId, platform, author, messageText, messageId, isPrivileged = false, authorChannelId = '') {
   const cfg = ensureServerConfig(guildId);
   const rt = getRuntime(guildId);
   const text = String(messageText || '').trim();
@@ -932,36 +1034,56 @@ async function evaluateAutoMod(guildId, platform, author, messageText, messageId
       if (!trig || !reply) continue;
       if (lower === trig || lower.startsWith(`${trig} `)) {
         const cdKey = `${platform}:${trig}`;
-        if (Date.now() - (rt.commandCooldowns.get(cdKey) || 0) < 2000) return;
+        if (Date.now() - (rt.commandCooldowns.get(cdKey) || 0) < 1500) return;
         rt.commandCooldowns.set(cdKey, Date.now());
-        const res = platform === 'youtube' ? await sendYouTubeChatMessage(rt, reply) : await sendKickChatMessage(guildId, reply);
-        if (res.ok) addActivity(rt, 'mod', `Replied to ${trig}`, `${author} on ${platform}`);
-        else addActivity(rt, 'error', `Command ${trig} failed`, res.error);
+        const sendPromise = platform === 'youtube' ? sendYouTubeChatMessage(rt, reply) : sendKickChatMessage(guildId, reply);
+        sendPromise.then((res) => {
+          if (res.ok) addActivity(rt, 'mod', `Replied to ${trig}`, `${author} on ${platform}`);
+          else addActivity(rt, 'error', `Command ${trig} failed`, res.error);
+        }).catch(() => {});
         return;
       }
     }
   }
 
-  if (!cfg.mod.enabled) return;
+  if (!cfg.mod.enabled || isPrivileged) return;
   let violation = null;
-  if (cfg.mod.blockLinks && /(https?:\/\/|www\.|discord\.gg\/)/i.test(text)) violation = 'Link blocked';
-  else if (cfg.mod.blockCaps && text.length >= 12) {
+  let shouldTimeout = false;
+
+  if (cfg.mod.blockSpam) {
+    const userKey = `${platform}:${authorChannelId || author}`;
+    const spamHit = checkFuzzySpam(rt, userKey, text);
+    if (spamHit) {
+      violation = spamHit;
+      shouldTimeout = true;
+    }
+  }
+  if (!violation && cfg.mod.blockLinks && /(https?:\/\/|www\.|discord\.gg\/)/i.test(text)) violation = 'Link blocked';
+  else if (!violation && cfg.mod.blockCaps && text.length >= 12) {
     const letters = text.replace(/[^a-zA-Z]/g, '');
     if (letters.length >= 10 && letters.replace(/[^A-Z]/g, '').length / letters.length > 0.75) violation = 'Excessive caps';
-  } else if (cfg.mod.bannedWords?.length) {
+  } else if (!violation && cfg.mod.bannedWords?.length) {
     const lower = text.toLowerCase();
     const hit = cfg.mod.bannedWords.find((w) => w && lower.includes(w.toLowerCase()));
     if (hit) violation = `Banned word (${hit})`;
   }
+
   if (violation) {
     addActivity(rt, 'mod', `Auto-Mod: ${violation}`, `${author} (${platform})`);
-    if (platform === 'youtube' && messageId) {
-      const token = await getValidYoutubeAccessToken(guildId);
-      if (token) {
-        fetch(`https://www.googleapis.com/youtube/v3/liveChat/messages?id=${encodeURIComponent(messageId)}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
-        }).catch(() => {});
+    if (platform === 'youtube') {
+      if (messageId) {
+        const token = await getValidYoutubeAccessToken(guildId);
+        if (token) {
+          fetch(`https://www.googleapis.com/youtube/v3/liveChat/messages?id=${encodeURIComponent(messageId)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          }).catch(() => {});
+        }
+      }
+      if (shouldTimeout && authorChannelId) {
+        const tRes = await timeoutYouTubeUser(rt, authorChannelId, 300);
+        if (tRes.ok) addActivity(rt, 'mod', `Timed out ${author} (5 min)`, violation);
+        else addActivity(rt, 'error', `Timeout failed (${author})`, tRes.error);
       }
     }
   }
@@ -982,6 +1104,23 @@ function stopYoutubePoller(rt) {
   rt.platforms.youtube.message = 'Offline';
 }
 
+async function handleYoutubeStreamEnded(guildId, reasonMsg = 'Off Stream — stream ended (auto-watching)') {
+  const cfg = ensureServerConfig(guildId);
+  const rt = getRuntime(guildId);
+  const endedVid = rt.platforms.youtube.activeVideoId;
+  rt.platforms.youtube.liveChatId = null;
+  rt.platforms.youtube.activeVideoId = null;
+  rt.platforms.youtube.nextPageToken = null;
+  rt.platforms.youtube.status = 'offline';
+  rt.platforms.youtube.message = reasonMsg;
+  if (endedVid && cfg.youtube.liveVideoId && extractYouTubeVideoId(cfg.youtube.liveVideoId) === endedVid) {
+    cfg.youtube.liveVideoId = '';
+    schedulePersist();
+  }
+  await endServerSession(guildId);
+  broadcastState();
+}
+
 async function pollYoutubeForGuild(guildId, forceApiFallback = false) {
   const cfg = ensureServerConfig(guildId);
   const rt = getRuntime(guildId);
@@ -993,39 +1132,75 @@ async function pollYoutubeForGuild(guildId, forceApiFallback = false) {
       if (!resolved.ok) {
         const wasLive = rt.platforms.youtube.status === 'live';
         rt.platforms.youtube.status = 'offline';
-        rt.platforms.youtube.message = resolved.error || 'Auto-watching (channel offline)';
-        if (wasLive) await endServerSession(guildId);
+        rt.platforms.youtube.message = resolved.error || 'Off Stream — auto-watching for live';
+        if (wasLive || (cfg.discord.autoLeaveOnEnd && rt.connection && rt.platforms.kick.status !== 'live')) {
+          await endServerSession(guildId);
+        }
         broadcastState();
-        rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId, false), 30_000);
+        rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId, false), 20_000);
         return;
       }
-      if (cfg.discord.autoJoinOnLive && cfg.discord.voiceChannelId && !rt.connection) {
-        connectGuildVoice(guildId, cfg.discord.voiceChannelId).catch((err) => {
-          addActivity(rt, 'error', 'Auto-join VC failed', err.message);
-        });
-      }
+      rt.platforms.youtube.lastLiveCheckAt = Date.now();
+      syncAutoCommentTimer(guildId);
       broadcastState();
+    }
+
+    // Ensure VC stays connected while LIVE (retries every 15s if initial join missed)
+    if (cfg.discord.autoJoinOnLive && cfg.discord.voiceChannelId && !rt.connection && Date.now() - (rt.platforms.youtube.lastVcRetryAt || 0) > 15_000) {
+      rt.platforms.youtube.lastVcRetryAt = Date.now();
+      connectGuildVoice(guildId, cfg.discord.voiceChannelId).catch((err) => {
+        addActivity(rt, 'error', 'Auto-join VC failed', err.message);
+      });
     }
 
     const apiKey = getEffectiveYoutubeApiKey(cfg);
     const accessToken = await getValidYoutubeAccessToken(guildId);
     const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
+    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+
+    // Every 45s verify broadcast hasn't ended (catches streams that end before chat closes)
+    if (rt.platforms.youtube.activeVideoId && Date.now() - (rt.platforms.youtube.lastLiveCheckAt || 0) > 45_000) {
+      rt.platforms.youtube.lastLiveCheckAt = Date.now();
+      try {
+        const vCheckUrl = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(rt.platforms.youtube.activeVideoId)}${keyParam}`;
+        const vCheckRes = await fetch(vCheckUrl, { headers });
+        const vCheckData = await vCheckRes.json();
+        const details = vCheckData.items?.[0]?.liveStreamingDetails;
+        if (!details || details.actualEndTime || !details.activeLiveChatId) {
+          console.log(`[YouTube][${guildId}] Stream ${rt.platforms.youtube.activeVideoId} ended (actualEndTime detected)`);
+          await handleYoutubeStreamEnded(guildId, 'Off Stream — stream ended (auto-watching)');
+          rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId, false), 20_000);
+          return;
+        }
+      } catch (_) {}
+    }
+
     const pageParam = rt.platforms.youtube.nextPageToken ? `&pageToken=${encodeURIComponent(rt.platforms.youtube.nextPageToken)}` : '';
     const chatUrl = `https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=${encodeURIComponent(rt.platforms.youtube.liveChatId)}&part=snippet,authorDetails${keyParam}${pageParam}`;
-    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
     const cRes = await fetch(chatUrl, { headers });
     const cData = await cRes.json();
 
     if (cData.error) {
       const msg = cData.error.message || `HTTP ${cRes.status}`;
-      console.warn(`[YouTube][${guildId}] liveChat.messages error:`, msg);
-      const ended = /liveChatEnded|notFound|disabled/i.test(msg);
-      rt.platforms.youtube.liveChatId = null;
-      rt.platforms.youtube.activeVideoId = null;
-      rt.platforms.youtube.status = 'offline';
-      rt.platforms.youtube.message = ended ? 'Stream ended — auto-watching' : `YouTube error: ${msg}`;
-      if (ended) await endServerSession(guildId);
-      broadcastState();
+      const reason = cData.error.errors?.[0]?.reason || '';
+      console.warn(`[YouTube][${guildId}] liveChat.messages error:`, msg, reason);
+      const ended = /liveChatEnded|notFound|disabled|no longer live|ended|offline/i.test(`${reason} ${msg}`);
+      if (ended) {
+        await handleYoutubeStreamEnded(guildId, 'Off Stream — stream ended (auto-watching)');
+      } else {
+        rt.platforms.youtube.liveChatId = null;
+        rt.platforms.youtube.activeVideoId = null;
+        rt.platforms.youtube.status = 'offline';
+        rt.platforms.youtube.message = `YouTube error: ${msg}`;
+        broadcastState();
+      }
+      rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId, false), 20_000);
+      return;
+    }
+
+    if (cData.offlineAt) {
+      console.log(`[YouTube][${guildId}] Live chat reported offlineAt: ${cData.offlineAt}`);
+      await handleYoutubeStreamEnded(guildId, 'Off Stream — stream ended (auto-watching)');
       rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId, false), 20_000);
       return;
     }
@@ -1070,12 +1245,13 @@ async function pollYoutubeForGuild(guildId, forceApiFallback = false) {
             message: snip.displayMessage || 'Joined Channel Membership!',
           });
         } else if (snip.type === 'textMessageEvent') {
-          await evaluateAutoMod(guildId, 'youtube', author, snip.displayMessage, item.id);
+          const isPriv = Boolean(item.authorDetails?.isChatOwner || item.authorDetails?.isChatModerator);
+          await evaluateAutoMod(guildId, 'youtube', author, snip.displayMessage, item.id, isPriv, item.authorDetails?.channelId || '');
         }
       }
     }
 
-    const delay = Math.max(2500, Math.min(Number(cData.pollingIntervalMillis || 3500), 6000));
+    const delay = Math.max(1500, Math.min(Number(cData.pollingIntervalMillis || 2000), 3500));
     rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId, false), delay);
   } catch (err) {
     console.warn(`[YouTube][${guildId}] poll exception:`, err.message);
@@ -1172,12 +1348,15 @@ function syncAutoCommentTimer(guildId) {
   if (!cfg.mod.autoCommentEnabled || !cfg.mod.autoComments?.length) return;
   const intervalMs = Math.max(1, Number(cfg.mod.autoCommentIntervalMin || 5)) * 60_000;
   rt.autoCommentTimer = setInterval(async () => {
+    const ytLive = rt.platforms.youtube.status === 'live' && Boolean(rt.platforms.youtube.liveChatId);
+    const kickLive = rt.platforms.kick.status === 'live';
+    if (!ytLive && !kickLive) return;
     const msgs = cfg.mod.autoComments.filter(Boolean);
     if (!msgs.length) return;
     const msg = msgs[rt.autoCommentIdx % msgs.length];
     rt.autoCommentIdx += 1;
-    const ytRes = await sendYouTubeChatMessage(rt, msg);
-    const kickRes = await sendKickChatMessage(guildId, msg);
+    const ytRes = ytLive ? await sendYouTubeChatMessage(rt, msg) : { ok: false };
+    const kickRes = kickLive ? await sendKickChatMessage(guildId, msg) : { ok: false };
     if (ytRes.ok || kickRes.ok) addActivity(rt, 'mod', 'Auto-comment posted', msg);
   }, intervalMs);
 }
@@ -1286,6 +1465,8 @@ function buildState() {
           hasOwnClientSecret: Boolean(cfg.youtube.clientSecret),
           youtubeModConnected: effectiveYtConnected,
           hasOwnYoutubeMod: serverYtConnected,
+          youtubeModChannel: (serverYtConnected ? cfg.youtube.youtubeTokens?.channelTitle : store.shared.youtubeTokens?.channelTitle) || '',
+          ownYoutubeModChannel: cfg.youtube.youtubeTokens?.channelTitle || '',
         },
         kick: {
           enabled: Boolean(cfg.kick.enabled),
@@ -1328,6 +1509,7 @@ function buildState() {
     },
     shared: {
       youtubeModConnected: Boolean(store.shared.youtubeTokens?.access_token),
+      youtubeModChannel: store.shared.youtubeTokens?.channelTitle || '',
       hasYoutubeApiKey: Boolean(SHARED_YOUTUBE_API_KEY),
       youtubeClientId: store.shared.youtubeClientId || '',
       kickClientId: store.shared.kickClientId || '',
@@ -1622,6 +1804,28 @@ app.get('/api/servers/:guildId/session/:id/csv', requireAuth, (req, res) => {
   res.send(buildCsvFromAlerts(alerts));
 });
 
+app.post('/api/oauth/disconnect', requireAuth, (req, res) => {
+  const platform = String(req.body?.platform || 'youtube').toLowerCase();
+  const scope = String(req.body?.scope || 'server').toLowerCase();
+  const guildId = String(req.body?.guildId || '').trim();
+  if (platform === 'youtube') {
+    if (scope === 'shared' || !guildId) {
+      store.shared.youtubeTokens = null;
+    } else {
+      const cfg = ensureServerConfig(guildId);
+      cfg.youtube.youtubeTokens = null;
+      addActivity(getRuntime(guildId), 'system', 'YouTube Mod signed out', 'Server YouTube account disconnected');
+    }
+  } else if (platform === 'kick' && guildId) {
+    const cfg = ensureServerConfig(guildId);
+    cfg.mod.kickTokens = null;
+    addActivity(getRuntime(guildId), 'system', 'Kick Mod signed out', 'Server Kick account disconnected');
+  }
+  schedulePersist();
+  broadcastState();
+  res.json({ ok: true, data: buildState() });
+});
+
 // OAuth Routes
 app.get('/auth/youtube', requireAuth, (req, res) => {
   const guildId = String(req.query.guildId || '').trim();
@@ -1630,7 +1834,8 @@ app.get('/auth/youtube', requireAuth, (req, res) => {
   const state = crypto.randomBytes(16).toString('hex');
   OAUTH_STATES.set(state, { kind: 'youtube', guildId, createdAt: Date.now() });
   const redirectUri = `${getBaseUrl(req)}/auth/youtube/callback`;
-  res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(creds.clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent('https://www.googleapis.com/auth/youtube.force-ssl')}&access_type=offline&prompt=consent&state=${encodeURIComponent(state)}`);
+  const ytScopes = 'https://www.googleapis.com/auth/youtube https://www.googleapis.com/auth/youtube.force-ssl';
+  res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(creds.clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent(ytScopes)}&access_type=offline&prompt=${encodeURIComponent('consent select_account')}&state=${encodeURIComponent(state)}`);
 });
 
 app.get('/auth/youtube/callback', async (req, res) => {
@@ -1652,7 +1857,35 @@ app.get('/auth/youtube/callback', async (req, res) => {
     });
     const data = await tRes.json();
     if (!data.access_token) return res.status(400).send(`YouTube OAuth failed: ${data.error_description || data.error}`);
-    const tokenObj = { access_token: data.access_token, refresh_token: data.refresh_token || '', expiry_date: Date.now() + Number(data.expires_in || 3600) * 1000 };
+    const grantedScope = String(data.scope || '');
+    if (!grantedScope.includes('youtube')) {
+      return res.status(400).send('<h3>Permission Checkbox Not Ticked!</h3><p>Google returned a token without YouTube write permission. Go back to the dashboard, tap <b>Connect YouTube</b> again, and make sure you <b>tick the "Manage your YouTube account" checkbox</b> before tapping Continue.</p>');
+    }
+    let chInfo = 'No YouTube channel found on this Google profile (create a channel on youtube.com or pick your Brand Account/Mod channel!)';
+    let hasChannel = false;
+    let channelTitle = '';
+    let channelId = '';
+    try {
+      const chRes = await fetch('https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true', {
+        headers: { Authorization: `Bearer ${data.access_token}` },
+      });
+      const chData = await chRes.json();
+      const ch = chData.items?.[0];
+      if (ch) {
+        hasChannel = true;
+        channelTitle = ch.snippet?.title || 'YouTube Account';
+        channelId = ch.id || '';
+        chInfo = `${channelTitle} (${channelId})`;
+      }
+    } catch (_) {}
+    const tokenObj = {
+      access_token: data.access_token,
+      refresh_token: data.refresh_token || '',
+      expiry_date: Date.now() + Number(data.expires_in || 3600) * 1000,
+      scope: grantedScope,
+      channelTitle,
+      channelId,
+    };
     if (st.guildId) {
       const cfg = ensureServerConfig(st.guildId);
       cfg.youtube.youtubeTokens = { ...tokenObj, refresh_token: tokenObj.refresh_token || cfg.youtube.youtubeTokens?.refresh_token || '' };
@@ -1661,7 +1894,8 @@ app.get('/auth/youtube/callback', async (req, res) => {
     }
     schedulePersist();
     broadcastState();
-    return res.send('<h3>YouTube Moderator Connected!</h3><p>Close this tab and return to Dhayre Alert Studio.</p>');
+    console.log(`[YouTube OAuth] Connected channel: ${chInfo} | scopes: ${grantedScope}`);
+    return res.send(`<h3>${hasChannel ? 'YouTube Moderator Connected!' : 'Warning: No YouTube Channel on Selected Account'}</h3><p><b>Connected Channel:</b> ${chInfo}</p><p>Close this tab and return to Dhayre Alert Studio.</p>`);
   } catch (err) {
     return res.status(500).send(`YouTube OAuth error: ${err.message}`);
   }
