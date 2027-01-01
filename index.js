@@ -148,20 +148,33 @@ async function detectLiveVideoIdZeroQuota(channelId) {
   return '';
 }
 
-// Layer 2: Official YouTube Data API search fallback (throttled to avoid quota burn)
+// Layer 2: Zero-Search-Quota RSS Feed + 1-unit videos.list batch check (NEVER uses search.list!)
 async function detectLiveVideoIdViaApi(channelId, apiKey, accessToken) {
   if (!channelId || (!apiKey && !accessToken)) return { videoId: '', error: null };
   try {
+    const rssRes = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channelId)}`, {
+      headers: { 'User-Agent': BROWSER_UA },
+    });
+    if (!rssRes.ok) return { videoId: '', error: null };
+    const xml = await rssRes.text();
+    const ids = [...xml.matchAll(/<yt:videoId>([a-zA-Z0-9_-]{11})<\/yt:videoId>/g)]
+      .map((m) => m[1])
+      .slice(0, 6);
+    if (!ids.length) return { videoId: '', error: null };
+
     const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
-    const url = `https://www.googleapis.com/youtube/v3/search?part=id&channelId=${encodeURIComponent(channelId)}&eventType=live&type=video&maxResults=1${keyParam}`;
+    const url = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(ids.join(','))}${keyParam}`;
     const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
     const res = await fetch(url, { headers });
     const data = await res.json();
     if (data.error) {
       return { videoId: '', error: data.error.message || `HTTP ${res.status}` };
     }
-    const videoId = data.items?.[0]?.id?.videoId || '';
-    return { videoId, error: null };
+    const liveItem = (data.items || []).find((it) => {
+      const d = it.liveStreamingDetails;
+      return d && d.activeLiveChatId && !d.actualEndTime;
+    });
+    return { videoId: liveItem?.id || '', error: null };
   } catch (err) {
     return { videoId: '', error: err.message };
   }
@@ -829,7 +842,7 @@ async function resolveActiveLiveChat(guildId, forceApiFallback = false) {
     videoId = await detectLiveVideoIdZeroQuota(cfg.youtube.channelId);
     if (!videoId) {
       const now = Date.now();
-      const canUseApiSearch = forceApiFallback || (now - (rt.platforms.youtube.lastApiSearchAt || 0) > 300_000);
+      const canUseApiSearch = forceApiFallback || (now - (rt.platforms.youtube.lastApiSearchAt || 0) > 60_000);
       if (canUseApiSearch) {
         rt.platforms.youtube.lastApiSearchAt = now;
         const apiRes = await detectLiveVideoIdViaApi(cfg.youtube.channelId, apiKey, accessToken);
