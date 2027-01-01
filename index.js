@@ -30,9 +30,7 @@ const {
 let WebSocketImpl = globalThis.WebSocket || null;
 try {
   WebSocketImpl = require('ws');
-} catch (_) {
-  // Optional: falls back to global WebSocket on Node 22+
-}
+} catch (_) {}
 
 // ============================================================================
 // ENVIRONMENT & CONSTANTS
@@ -48,15 +46,103 @@ const DEFAULT_YOUTUBE_CHANNEL_ID = (process.env.YOUTUBE_CHANNEL_ID || '').trim()
 const DEFAULT_KICK_CHANNEL = (process.env.KICK_CHANNEL || '').trim();
 const DEFAULT_KICK_CHATROOM_ID = (process.env.KICK_CHATROOM_ID || '').trim();
 const VALKEY_URL = (process.env.VALKEY_URL || process.env.REDIS_URL || '').trim();
-const VALKEY_KEY = 'dhayre:superchat_tts:store:v3';
+const VALKEY_KEY = 'dhayre:superchat_tts:store:v4';
+const LEGACY_VALKEY_KEY = 'dhayre:superchat_tts:store:v3';
 const LOCAL_CONFIG_PATH = path.join(__dirname, 'servers_config.json');
 
 const AUTH_TOKENS = new Set();
 const OAUTH_STATES = new Map();
 const SSE_CLIENTS = new Set();
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 // ============================================================================
-// ZERO-DEPENDENCY VALKEY / REDIS RESP CLIENT (PERSISTENCE ACROSS RESTARTS)
+// AUTO-RESOLVERS (ZERO-QUOTA YOUTUBE /LIVE + @HANDLE + KICK SLUG)
+// ============================================================================
+function extractYouTubeVideoId(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return '';
+  if (/^[a-zA-Z0-9_-]{11}$/.test(raw)) return raw;
+  try {
+    const u = new URL(raw);
+    if (u.searchParams.get('v')) return u.searchParams.get('v').trim();
+    const parts = u.pathname.split('/').filter(Boolean);
+    const liveIdx = parts.indexOf('live');
+    if (liveIdx !== -1 && parts[liveIdx + 1]) return parts[liveIdx + 1].trim();
+    if (u.hostname.includes('youtu.be') && parts[0]) return parts[0].trim();
+  } catch (_) {}
+  return raw;
+}
+
+async function resolveYouTubeInput(input) {
+  const raw = String(input || '').trim();
+  if (!raw) throw new Error('Enter a YouTube @handle, channel URL, or UC... Channel ID');
+  if (/^UC[a-zA-Z0-9_-]{20,}$/.test(raw)) {
+    return { channelId: raw, channelTitle: '' };
+  }
+  let targetUrl = raw;
+  if (!/^https?:\/\//i.test(targetUrl)) {
+    const handle = targetUrl.startsWith('@') ? targetUrl : `@${targetUrl.replace(/^\/+/, '')}`;
+    targetUrl = `https://www.youtube.com/${handle}`;
+  }
+  const res = await fetch(targetUrl, { headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9' } });
+  if (!res.ok) throw new Error(`Could not fetch YouTube channel (HTTP ${res.status})`);
+  const html = await res.text();
+  const idMatch =
+    html.match(/"externalId":"(UC[a-zA-Z0-9_-]{20,})"/) ||
+    html.match(/"channelId":"(UC[a-zA-Z0-9_-]{20,})"/) ||
+    html.match(/https:\/\/www\.youtube\.com\/channel\/(UC[a-zA-Z0-9_-]{20,})/);
+  if (!idMatch) throw new Error('Could not find YouTube Channel ID from that link/handle');
+  const titleMatch = html.match(/<meta property="og:title" content="([^"]+)"/);
+  return { channelId: idMatch[1], channelTitle: titleMatch ? titleMatch[1] : '' };
+}
+
+// 0-QUOTA LIVE STREAM DETECTOR (checks /channel/<id>/live HTML directly)
+async function detectLiveVideoIdZeroQuota(channelId) {
+  if (!channelId) return '';
+  const url = `https://www.youtube.com/channel/${encodeURIComponent(channelId)}/live`;
+  const res = await fetch(url, {
+    headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+    redirect: 'follow',
+  });
+  if (!res.ok) return '';
+  const html = await res.text();
+  const isLiveNow = /"isLiveNow"\s*:\s*true/.test(html) || /"isLive"\s*:\s*true/.test(html);
+  if (!isLiveNow) return '';
+  const canon = html.match(/<link rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})"/);
+  if (canon) return canon[1];
+  const vid = html.match(/"videoId"\s*:\s*"([a-zA-Z0-9_-]{11})"/);
+  return vid ? vid[1] : '';
+}
+
+function extractKickSlug(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return '';
+  try {
+    if (/^https?:\/\//i.test(raw)) {
+      const u = new URL(raw);
+      return u.pathname.split('/').filter(Boolean)[0] || '';
+    }
+  } catch (_) {}
+  return raw.replace(/^@/, '').replace(/^\/+/, '').split('/')[0];
+}
+
+async function resolveKickChannel(input) {
+  const slug = extractKickSlug(input);
+  if (!slug) throw new Error('Enter a Kick username or link');
+  const res = await fetch(`https://kick.com/api/v2/channels/${encodeURIComponent(slug)}`, {
+    headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+  });
+  if (!res.ok) throw new Error(`Kick lookup failed (HTTP ${res.status})`);
+  const data = await res.json();
+  return {
+    channelSlug: data.slug || slug,
+    chatroomId: String(data.chatroom?.id || ''),
+    broadcasterUserId: String(data.user_id || data.user?.id || ''),
+  };
+}
+
+// ============================================================================
+// ZERO-DEPENDENCY VALKEY / REDIS RESP CLIENT
 // ============================================================================
 function encodeRespCommand(args) {
   let out = `*${args.length}\r\n`;
@@ -70,11 +156,7 @@ function encodeRespCommand(args) {
 function sendValkeyCommand(connectionUrl, args) {
   return new Promise((resolve, reject) => {
     let parsed;
-    try {
-      parsed = new URL(connectionUrl);
-    } catch (err) {
-      return reject(err);
-    }
+    try { parsed = new URL(connectionUrl); } catch (err) { return reject(err); }
     const useTls = parsed.protocol === 'rediss:';
     const host = parsed.hostname;
     const port = Number(parsed.port || 6379);
@@ -88,10 +170,7 @@ function sendValkeyCommand(connectionUrl, args) {
     let buffer = Buffer.alloc(0);
     let settled = false;
     const commands = [];
-    if (password) {
-      if (username) commands.push(['AUTH', username, password]);
-      else commands.push(['AUTH', password]);
-    }
+    if (password) commands.push(username ? ['AUTH', username, password] : ['AUTH', password]);
     commands.push(args);
 
     let responsesNeeded = commands.length;
@@ -105,7 +184,7 @@ function sendValkeyCommand(connectionUrl, args) {
       else resolve(val);
     };
 
-    socket.setTimeout(8000, () => finish(new Error('Valkey connection timed out')));
+    socket.setTimeout(8000, () => finish(new Error('Valkey timed out')));
     socket.on('error', (err) => finish(err));
 
     const tryParse = () => {
@@ -113,14 +192,13 @@ function sendValkeyCommand(connectionUrl, args) {
         const idx = buffer.indexOf('\r\n');
         if (idx === -1) return;
         const prefix = buffer[0];
-        if (prefix === 43 || prefix === 58) { // '+' or ':'
+        if (prefix === 43 || prefix === 58) {
           lastValue = buffer.slice(1, idx).toString('utf8');
           buffer = buffer.slice(idx + 2);
           responsesNeeded--;
-        } else if (prefix === 45) { // '-'
-          const msg = buffer.slice(1, idx).toString('utf8');
-          return finish(new Error(`Valkey error: ${msg}`));
-        } else if (prefix === 36) { // '$'
+        } else if (prefix === 45) {
+          return finish(new Error(`Valkey error: ${buffer.slice(1, idx).toString('utf8')}`));
+        } else if (prefix === 36) {
           const len = parseInt(buffer.slice(1, idx).toString('utf8'), 10);
           if (len === -1) {
             lastValue = null;
@@ -134,27 +212,19 @@ function sendValkeyCommand(connectionUrl, args) {
             responsesNeeded--;
           }
         } else {
-          return finish(new Error('Unexpected Valkey RESP response'));
+          return finish(new Error('Unexpected Valkey response'));
         }
       }
       if (responsesNeeded === 0) finish(null, lastValue);
     };
 
-    socket.on('data', (chunk) => {
-      buffer = Buffer.concat([buffer, chunk]);
-      tryParse();
-    });
-
-    socket.on('connect', () => {
-      for (const cmd of commands) {
-        socket.write(encodeRespCommand(cmd));
-      }
-    });
+    socket.on('data', (chunk) => { buffer = Buffer.concat([buffer, chunk]); tryParse(); });
+    socket.on('connect', () => { for (const cmd of commands) socket.write(encodeRespCommand(cmd)); });
   });
 }
 
 // ============================================================================
-// PERSISTENT STORE (VALKEY -> SERVERS_CONFIG_JSON -> LOCAL FILE -> ENV DEFAULTS)
+// PERSISTENT MULTI-SERVER STORE
 // ============================================================================
 const store = {
   shared: {
@@ -162,10 +232,12 @@ const store = {
     youtubeClientSecret: (process.env.YOUTUBE_CLIENT_SECRET || '').trim(),
     kickClientId: (process.env.KICK_CLIENT_ID || '').trim(),
     kickClientSecret: (process.env.KICK_CLIENT_SECRET || '').trim(),
-    youtubeTokens: null, // { access_token, refresh_token, expiry_date }
+    youtubeTokens: null,
   },
-  servers: {}, // guildId -> server config & history
+  servers: {},
 };
+
+let persistenceMode = 'defaults';
 
 function createDefaultServerConfig(guildId) {
   const isDefault = Boolean(DEFAULT_GUILD_ID && guildId === DEFAULT_GUILD_ID);
@@ -178,20 +250,23 @@ function createDefaultServerConfig(guildId) {
       autoPostCsv: true,
     },
     youtube: {
-      enabled: false,
+      enabled: isDefault && Boolean(DEFAULT_YOUTUBE_CHANNEL_ID),
       channelId: isDefault ? DEFAULT_YOUTUBE_CHANNEL_ID : '',
+      channelLabel: '',
       liveVideoId: '',
       apiKey: '',
+      clientId: '',
+      clientSecret: '',
+      youtubeTokens: null,
     },
     kick: {
-      enabled: false,
+      enabled: isDefault && Boolean(DEFAULT_KICK_CHATROOM_ID),
       channelSlug: isDefault ? DEFAULT_KICK_CHANNEL : '',
       chatroomId: isDefault ? DEFAULT_KICK_CHATROOM_ID : '',
+      clientId: '',
+      clientSecret: '',
     },
-    streamelements: {
-      enabled: false,
-      jwt: '',
-    },
+    streamelements: { enabled: false, jwt: '' },
     audio: {
       sfxPreset: 'royal_fanfare',
       customSfxUrl: '',
@@ -215,7 +290,7 @@ function createDefaultServerConfig(guildId) {
       autoComments: [],
       commands: [],
       kickBroadcasterUserId: '',
-      kickTokens: null, // { access_token, refresh_token, expiry_date }
+      kickTokens: null,
     },
     history: [],
   };
@@ -242,17 +317,13 @@ function mergeServerConfig(guildId, incoming) {
 }
 
 function ensureServerConfig(guildId) {
-  if (!store.servers[guildId]) {
-    store.servers[guildId] = createDefaultServerConfig(guildId);
-  }
+  if (!store.servers[guildId]) store.servers[guildId] = createDefaultServerConfig(guildId);
   return store.servers[guildId];
 }
 
 function applyLoadedSnapshot(parsed) {
   if (!parsed || typeof parsed !== 'object') return;
-  if (parsed.shared && typeof parsed.shared === 'object') {
-    store.shared = { ...store.shared, ...parsed.shared };
-  }
+  if (parsed.shared && typeof parsed.shared === 'object') store.shared = { ...store.shared, ...parsed.shared };
   if (parsed.servers && typeof parsed.servers === 'object') {
     for (const [gid, cfg] of Object.entries(parsed.servers)) {
       store.servers[gid] = mergeServerConfig(gid, cfg);
@@ -261,42 +332,34 @@ function applyLoadedSnapshot(parsed) {
 }
 
 async function loadPersistentStore() {
-  let loadedFrom = 'defaults';
-
+  persistenceMode = 'defaults';
   if (VALKEY_URL) {
     try {
-      const raw = await sendValkeyCommand(VALKEY_URL, ['GET', VALKEY_KEY]);
+      let raw = await sendValkeyCommand(VALKEY_URL, ['GET', VALKEY_KEY]);
+      if (!raw) raw = await sendValkeyCommand(VALKEY_URL, ['GET', LEGACY_VALKEY_KEY]);
       if (raw) {
         applyLoadedSnapshot(JSON.parse(raw));
-        loadedFrom = 'Valkey/Redis';
+        persistenceMode = 'Valkey Auto-Save';
+      } else {
+        persistenceMode = 'Valkey Ready';
       }
     } catch (err) {
       console.warn('[Persist] Valkey load skipped:', err.message);
     }
   }
-
-  if (loadedFrom === 'defaults' && process.env.SERVERS_CONFIG_JSON) {
+  if (persistenceMode === 'defaults' && process.env.SERVERS_CONFIG_JSON) {
     try {
       applyLoadedSnapshot(JSON.parse(process.env.SERVERS_CONFIG_JSON));
-      loadedFrom = 'SERVERS_CONFIG_JSON';
-    } catch (err) {
-      console.warn('[Persist] SERVERS_CONFIG_JSON parse error:', err.message);
-    }
+      persistenceMode = 'ENV Backup';
+    } catch (_) {}
   }
-
-  if (loadedFrom === 'defaults' && fs.existsSync(LOCAL_CONFIG_PATH)) {
+  if ((persistenceMode === 'defaults' || persistenceMode === 'Valkey Ready') && fs.existsSync(LOCAL_CONFIG_PATH)) {
     try {
       applyLoadedSnapshot(JSON.parse(fs.readFileSync(LOCAL_CONFIG_PATH, 'utf8')));
-      loadedFrom = 'servers_config.json';
-    } catch (err) {
-      console.warn('[Persist] Local file load error:', err.message);
-    }
+    } catch (_) {}
   }
-
-  if (DEFAULT_GUILD_ID) {
-    ensureServerConfig(DEFAULT_GUILD_ID);
-  }
-  console.log(`[Persist] Loaded multi-server config from ${loadedFrom} (${Object.keys(store.servers).length} server profile(s))`);
+  if (DEFAULT_GUILD_ID) ensureServerConfig(DEFAULT_GUILD_ID);
+  console.log(`[Persist] Loaded multi-server config (${persistenceMode}) — ${Object.keys(store.servers).length} server(s)`);
 }
 
 let saveTimer = null;
@@ -304,23 +367,20 @@ function schedulePersist() {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
     const serialized = JSON.stringify(store);
-    try {
-      fs.writeFileSync(LOCAL_CONFIG_PATH, serialized, 'utf8');
-    } catch (err) {
-      console.warn('[Persist] Local save error:', err.message);
-    }
+    try { fs.writeFileSync(LOCAL_CONFIG_PATH, serialized, 'utf8'); } catch (_) {}
     if (VALKEY_URL) {
       try {
         await sendValkeyCommand(VALKEY_URL, ['SET', VALKEY_KEY, serialized]);
+        persistenceMode = 'Valkey Auto-Save';
       } catch (err) {
         console.warn('[Persist] Valkey save error:', err.message);
       }
     }
-  }, 400);
+  }, 300);
 }
 
 // ============================================================================
-// BUILT-IN PCM WAV SYNTHESIZER (ZERO EXTERNAL SFX FILES NEEDED)
+// BUILT-IN SFX SYNTHESIZER
 // ============================================================================
 function synthesizeWav(notes) {
   const sampleRate = 24000;
@@ -328,33 +388,21 @@ function synthesizeWav(notes) {
   const totalSamples = Math.ceil(totalSec * sampleRate);
   const dataSize = totalSamples * 2;
   const buf = Buffer.alloc(44 + dataSize);
-
-  buf.write('RIFF', 0);
-  buf.writeUInt32LE(36 + dataSize, 4);
-  buf.write('WAVE', 8);
-  buf.write('fmt ', 12);
-  buf.writeUInt32LE(16, 16);
-  buf.writeUInt16LE(1, 20); // PCM
-  buf.writeUInt16LE(1, 22); // mono
-  buf.writeUInt32LE(sampleRate, 24);
-  buf.writeUInt32LE(sampleRate * 2, 28);
-  buf.writeUInt16LE(2, 32);
-  buf.writeUInt16LE(16, 34);
-  buf.write('data', 36);
-  buf.writeUInt32LE(dataSize, 40);
-
+  buf.write('RIFF', 0); buf.writeUInt32LE(36 + dataSize, 4); buf.write('WAVE', 8);
+  buf.write('fmt ', 12); buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24); buf.writeUInt32LE(sampleRate * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34);
+  buf.write('data', 36); buf.writeUInt32LE(dataSize, 40);
   for (let i = 0; i < totalSamples; i++) {
     const t = i / sampleRate;
-    let sample = 0;
+    let s = 0;
     for (const n of notes) {
       if (t >= n.start && t < n.start + n.dur) {
-        const localT = t - n.start;
-        const env = Math.min(1, localT / 0.015) * Math.exp(-3.2 * (localT / n.dur));
-        sample += Math.sin(2 * Math.PI * n.freq * localT) * (n.amp || 0.35) * env;
+        const lt = t - n.start;
+        const env = Math.min(1, lt / 0.015) * Math.exp(-3.2 * (lt / n.dur));
+        s += Math.sin(2 * Math.PI * n.freq * lt) * (n.amp || 0.35) * env;
       }
     }
-    const clamped = Math.max(-1, Math.min(1, sample));
-    buf.writeInt16LE(Math.round(clamped * 32767), 44 + i * 2);
+    buf.writeInt16LE(Math.round(Math.max(-1, Math.min(1, s)) * 32767), 44 + i * 2);
   }
   return buf;
 }
@@ -383,9 +431,9 @@ const SFX_BUFFERS = {
 };
 
 // ============================================================================
-// PER-GUILD RUNTIME MANAGER (INDEPENDENT VOICE, PLATFORMS, MOD, SESSIONS)
+// SIMULTANEOUS PER-GUILD RUNTIME MANAGER
 // ============================================================================
-const runtimes = new Map(); // guildId -> GuildRuntime
+const runtimes = new Map();
 
 function createFreshSession() {
   return {
@@ -394,16 +442,14 @@ function createFreshSession() {
     superchatCount: 0,
     membershipCount: 0,
     kickSubCount: 0,
-    alerts: [], // { ts, platform, type, author, amount, currency, amountText, message }
+    alerts: [],
   };
 }
 
 function getRuntime(guildId) {
   ensureServerConfig(guildId);
   if (!runtimes.has(guildId)) {
-    const player = createAudioPlayer({
-      behaviors: { noSubscriber: NoSubscriberBehavior.Play },
-    });
+    const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Play } });
     const rt = {
       guildId,
       connection: null,
@@ -413,61 +459,45 @@ function getRuntime(guildId) {
       queue: [],
       speaking: false,
       platforms: {
-        youtube: { status: 'offline', message: 'Offline', liveChatId: null, nextPageToken: null, pollTimer: null, seenIds: new Set() },
-        kick: { status: 'offline', message: 'Not connected', ws: null, reconnectTimer: null },
+        youtube: { status: 'offline', message: 'Watching for live stream...', liveChatId: null, activeVideoId: null, nextPageToken: null, pollTimer: null, seenIds: new Set() },
+        kick: { status: 'offline', message: 'Not connected', ws: null, pingTimer: null, reconnectTimer: null },
         streamelements: { status: 'offline', message: 'Disabled' },
       },
       autoCommentTimer: null,
       autoCommentIdx: 0,
-      spamTracker: new Map(),
+      commandCooldowns: new Map(),
       session: createFreshSession(),
       activity: [],
     };
-    player.on(AudioPlayerStatus.Idle, () => {
-      rt.speaking = false;
-      processAudioQueue(rt);
-    });
-    player.on('error', (err) => {
-      rt.speaking = false;
-      addActivity(rt, 'error', 'Audio player error', err.message);
-      processAudioQueue(rt);
-    });
+    player.on(AudioPlayerStatus.Idle, () => { rt.speaking = false; processAudioQueue(rt); });
+    player.on('error', (err) => { rt.speaking = false; addActivity(rt, 'error', 'Audio error', err.message); processAudioQueue(rt); });
     runtimes.set(guildId, rt);
   }
   return runtimes.get(guildId);
 }
 
 function addActivity(rt, type, title, detail = '') {
-  rt.activity.unshift({
-    ts: new Date().toISOString(),
-    type,
-    title,
-    detail,
-  });
+  rt.activity.unshift({ ts: new Date().toISOString(), type, title, detail });
   if (rt.activity.length > 60) rt.activity.length = 60;
   broadcastState();
 }
 
 // ============================================================================
-// VOICE & AUDIO QUEUE (PER SERVER)
+// INDEPENDENT VOICE & AUDIO QUEUE PER SERVER
 // ============================================================================
 async function connectGuildVoice(guildId, requestedChannelId) {
   const guild = discordClient.guilds.cache.get(guildId);
   if (!guild) throw new Error('Bot is not in that Discord server');
-
   const cfg = ensureServerConfig(guildId);
   const targetId = requestedChannelId || cfg.discord.voiceChannelId;
-  if (!targetId) throw new Error('No Voice Channel selected for this server');
-
+  if (!targetId) throw new Error('Pick a Voice Channel first');
   const channel = guild.channels.cache.get(targetId);
   if (!channel || (channel.type !== ChannelType.GuildVoice && channel.type !== ChannelType.GuildStageVoice)) {
     throw new Error('Selected Voice Channel not found');
   }
-
   const rt = getRuntime(guildId);
-  if (rt.connection) {
-    try { rt.connection.destroy(); } catch (_) {}
-  }
+  if (rt.connection && rt.voiceChannelId === channel.id) return channel.name;
+  if (rt.connection) { try { rt.connection.destroy(); } catch (_) {} }
 
   const connection = joinVoiceChannel({
     channelId: channel.id,
@@ -475,7 +505,6 @@ async function connectGuildVoice(guildId, requestedChannelId) {
     adapterCreator: guild.voiceAdapterCreator,
     selfDeaf: true,
   });
-
   await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
   connection.subscribe(rt.player);
 
@@ -497,9 +526,7 @@ async function connectGuildVoice(guildId, requestedChannelId) {
 
 function disconnectGuildVoice(guildId) {
   const rt = getRuntime(guildId);
-  if (rt.connection) {
-    try { rt.connection.destroy(); } catch (_) {}
-  }
+  if (rt.connection) { try { rt.connection.destroy(); } catch (_) {} }
   rt.connection = null;
   rt.voiceChannelId = null;
   rt.voiceChannelName = null;
@@ -515,78 +542,41 @@ async function fetchTtsBuffer(text, lang = 'en-IN', speed = 1.0) {
   if (!clean) return null;
   const ttsspeed = speed < 0.8 ? 0.5 : 1;
   const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(clean)}&tl=${encodeURIComponent(lang)}&client=tw-ob&ttsspeed=${ttsspeed}`;
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-  });
-  if (!res.ok) throw new Error(`TTS fetch HTTP ${res.status}`);
+  const res = await fetch(url, { headers: { 'User-Agent': BROWSER_UA } });
+  if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
   return Buffer.from(await res.arrayBuffer());
 }
 
 async function processAudioQueue(rt) {
-  if (rt.speaking || rt.queue.length === 0) {
-    broadcastState();
-    return;
-  }
+  if (rt.speaking || rt.queue.length === 0) { broadcastState(); return; }
   const cfg = ensureServerConfig(rt.guildId);
   if (!rt.connection) {
     if (cfg.discord.voiceChannelId) {
-      try {
-        await connectGuildVoice(rt.guildId, cfg.discord.voiceChannelId);
-      } catch (err) {
-        rt.queue = [];
-        addActivity(rt, 'error', 'Voice join failed', err.message);
-        broadcastState();
-        return;
-      }
-    } else {
-      rt.queue = [];
-      broadcastState();
-      return;
-    }
+      try { await connectGuildVoice(rt.guildId, cfg.discord.voiceChannelId); }
+      catch (err) { rt.queue = []; addActivity(rt, 'error', 'Voice join failed', err.message); broadcastState(); return; }
+    } else { rt.queue = []; broadcastState(); return; }
   }
-
   const item = rt.queue.shift();
   rt.speaking = true;
   broadcastState();
-
   try {
     let resource = null;
     if (item.kind === 'sfx-buffer' && item.buffer) {
-      resource = createAudioResource(Readable.from(item.buffer), {
-        inputType: StreamType.Arbitrary,
-        inlineVolume: true,
-      });
+      resource = createAudioResource(Readable.from(item.buffer), { inputType: StreamType.Arbitrary, inlineVolume: true });
     } else if (item.kind === 'url' && item.url) {
       const res = await fetch(item.url);
-      if (res.ok) {
-        const buf = Buffer.from(await res.arrayBuffer());
-        resource = createAudioResource(Readable.from(buf), {
-          inputType: StreamType.Arbitrary,
-          inlineVolume: true,
-        });
-      }
+      if (res.ok) resource = createAudioResource(Readable.from(Buffer.from(await res.arrayBuffer())), { inputType: StreamType.Arbitrary, inlineVolume: true });
     } else if (item.kind === 'tts' && item.text) {
       const buf = await fetchTtsBuffer(item.text, cfg.audio.ttsLang || 'en-IN', cfg.audio.ttsSpeed || 1.0);
-      if (buf) {
-        resource = createAudioResource(Readable.from(buf), {
-          inputType: StreamType.Arbitrary,
-          inlineVolume: true,
-        });
-      }
+      if (buf) resource = createAudioResource(Readable.from(buf), { inputType: StreamType.Arbitrary, inlineVolume: true });
     }
-
     if (resource) {
-      if (resource.volume) {
-        resource.volume.setVolume(Math.max(0.05, Math.min(2, Number(cfg.audio.volume ?? 0.9))));
-      }
+      if (resource.volume) resource.volume.setVolume(Math.max(0.05, Math.min(2, Number(cfg.audio.volume ?? 0.9))));
       rt.player.play(resource);
-    } else {
-      rt.speaking = false;
-      processAudioQueue(rt);
-    }
+    } else { rt.speaking = false; processAudioQueue(rt); }
   } catch (err) {
     rt.speaking = false;
-    addActivity(rt, 'error', 'Audio playback error', err.message);
+    addActivity(rt, 'error', 'Audio error', err.message);
     processAudioQueue(rt);
   }
 }
@@ -594,22 +584,15 @@ async function processAudioQueue(rt) {
 async function triggerServerAlert(guildId, alert) {
   const cfg = ensureServerConfig(guildId);
   const rt = getRuntime(guildId);
-
   const amountNum = Number(alert.amount || 0);
   const currency = alert.currency || 'INR';
   const amountText = alert.amountText || (amountNum > 0 ? `${currency} ${amountNum}` : '');
 
-  // Track session stats
   if (alert.type === 'superchat') {
     rt.session.superchatCount += 1;
-    if (amountNum > 0) {
-      rt.session.currencyTotals[currency] = (rt.session.currencyTotals[currency] || 0) + amountNum;
-    }
-  } else if (alert.type === 'membership') {
-    rt.session.membershipCount += 1;
-  } else if (alert.type === 'kick') {
-    rt.session.kickSubCount += 1;
-  }
+    if (amountNum > 0) rt.session.currencyTotals[currency] = (rt.session.currencyTotals[currency] || 0) + amountNum;
+  } else if (alert.type === 'membership') rt.session.membershipCount += 1;
+  else if (alert.type === 'kick') rt.session.kickSubCount += 1;
 
   rt.session.alerts.push({
     ts: new Date().toISOString(),
@@ -629,7 +612,6 @@ async function triggerServerAlert(guildId, alert) {
     alert.message || ''
   );
 
-  // Post Discord text alert embed if configured
   const guild = discordClient.guilds.cache.get(guildId);
   if (guild && cfg.discord.textChannelId) {
     const ch = guild.channels.cache.get(cfg.discord.textChannelId);
@@ -644,51 +626,32 @@ async function triggerServerAlert(guildId, alert) {
     }
   }
 
-  // Filter TTS rules
-  if (alert.type === 'superchat' && amountNum > 0 && amountNum < Number(cfg.audio.minSuperchatAmount || 0)) {
-    return;
-  }
+  if (alert.type === 'superchat' && amountNum > 0 && amountNum < Number(cfg.audio.minSuperchatAmount || 0)) return;
   if (alert.type === 'membership' && !cfg.audio.readMemberships) return;
   if (alert.type === 'kick' && !cfg.audio.readKickAlerts) return;
 
-  // Enqueue SFX
   const preset = cfg.audio.sfxPreset || 'royal_fanfare';
-  if (preset === 'custom' && cfg.audio.customSfxUrl) {
-    rt.queue.push({ kind: 'url', url: cfg.audio.customSfxUrl });
-  } else if (preset !== 'none' && SFX_BUFFERS[preset]) {
-    rt.queue.push({ kind: 'sfx-buffer', buffer: SFX_BUFFERS[preset] });
-  }
+  if (preset === 'custom' && cfg.audio.customSfxUrl) rt.queue.push({ kind: 'url', url: cfg.audio.customSfxUrl });
+  else if (preset !== 'none' && SFX_BUFFERS[preset]) rt.queue.push({ kind: 'sfx-buffer', buffer: SFX_BUFFERS[preset] });
 
-  // Enqueue TTS
   if (cfg.audio.ttsEnabled) {
     const template = cfg.audio.alertPrefix || '{author} sent {amount}.';
     const prefix = template
       .replace(/\{author\}/gi, alert.author || 'Viewer')
       .replace(/\{amount\}/gi, amountText || 'an alert');
-    const spoken = `${prefix} ${alert.message || ''}`.trim();
-    rt.queue.push({ kind: 'tts', text: spoken });
+    rt.queue.push({ kind: 'tts', text: `${prefix} ${alert.message || ''}`.trim() });
   }
-
   processAudioQueue(rt);
 }
 
 // ============================================================================
-// CSV GENERATION & SESSION END (PER SERVER)
+// CSV & SESSION END
 // ============================================================================
 function buildCsvFromAlerts(alerts) {
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const lines = ['Timestamp,Platform,Type,Author,Amount,Currency,Display Amount,Message'];
   for (const a of alerts || []) {
-    lines.push([
-      esc(a.ts),
-      esc(a.platform),
-      esc(a.type),
-      esc(a.author),
-      esc(a.amount),
-      esc(a.currency),
-      esc(a.amountText),
-      esc(a.message),
-    ].join(','));
+    lines.push([esc(a.ts), esc(a.platform), esc(a.type), esc(a.author), esc(a.amount), esc(a.currency), esc(a.amountText), esc(a.message)].join(','));
   }
   return lines.join('\n');
 }
@@ -696,7 +659,6 @@ function buildCsvFromAlerts(alerts) {
 async function endServerSession(guildId) {
   const cfg = ensureServerConfig(guildId);
   const rt = getRuntime(guildId);
-
   const entry = {
     id: `sess_${Date.now()}`,
     endedAt: new Date().toISOString(),
@@ -707,65 +669,78 @@ async function endServerSession(guildId) {
     alertCount: rt.session.alerts.length,
     alerts: [...rt.session.alerts],
   };
-
   cfg.history.unshift(entry);
   if (cfg.history.length > 50) cfg.history.length = 50;
   schedulePersist();
 
-  if (cfg.discord.autoPostCsv && cfg.discord.textChannelId) {
+  if (cfg.discord.autoPostCsv && cfg.discord.textChannelId && entry.alertCount > 0) {
     const guild = discordClient.guilds.cache.get(guildId);
     const ch = guild?.channels.cache.get(cfg.discord.textChannelId);
     if (ch && ch.isTextBased()) {
-      const csv = buildCsvFromAlerts(entry.alerts);
-      const file = new AttachmentBuilder(Buffer.from(csv, 'utf8'), {
+      const file = new AttachmentBuilder(Buffer.from(buildCsvFromAlerts(entry.alerts), 'utf8'), {
         name: `stream-earnings-${guild.id}-${Date.now()}.csv`,
       });
       ch.send({
-        content: `Stream ended — **${entry.superchatCount}** Super Chats, **${entry.membershipCount}** Members, **${entry.kickSubCount}** Kick Alerts (**${entry.alertCount}** total).`,
+        content: `Stream ended — **${entry.superchatCount}** Super Chats, **${entry.membershipCount}** Members, **${entry.kickSubCount}** Kick Alerts.`,
         files: [file],
       }).catch(() => {});
     }
   }
-
   rt.session = createFreshSession();
-  addActivity(rt, 'system', 'Stream session saved to ledger');
-
-  if (cfg.discord.autoLeaveOnEnd && rt.connection) {
-    disconnectGuildVoice(guildId);
-  }
+  addActivity(rt, 'system', 'Stream ended & earnings saved');
+  if (cfg.discord.autoLeaveOnEnd && rt.connection) disconnectGuildVoice(guildId);
   broadcastState();
   return entry;
 }
 
 // ============================================================================
-// YOUTUBE LIVE POLLER + AUTO-MOD (PER SERVER)
+// PER-SERVER OAUTH & LIVE CHAT POSTING
 // ============================================================================
 function getEffectiveYoutubeApiKey(cfg) {
   return (cfg.youtube.apiKey || SHARED_YOUTUBE_API_KEY || '').trim();
 }
 
-async function getValidYoutubeAccessToken() {
-  const t = store.shared.youtubeTokens;
+function getEffectiveYoutubeOAuthCreds(guildId) {
+  const cfg = guildId ? ensureServerConfig(guildId) : null;
+  if (cfg?.youtube?.clientId && cfg?.youtube?.clientSecret) {
+    return { clientId: cfg.youtube.clientId.trim(), clientSecret: cfg.youtube.clientSecret.trim() };
+  }
+  return { clientId: store.shared.youtubeClientId.trim(), clientSecret: store.shared.youtubeClientSecret.trim() };
+}
+
+function getEffectiveKickOAuthCreds(guildId) {
+  const cfg = guildId ? ensureServerConfig(guildId) : null;
+  if (cfg?.kick?.clientId && cfg?.kick?.clientSecret) {
+    return { clientId: cfg.kick.clientId.trim(), clientSecret: cfg.kick.clientSecret.trim() };
+  }
+  return { clientId: store.shared.kickClientId.trim(), clientSecret: store.shared.kickClientSecret.trim() };
+}
+
+async function getValidYoutubeAccessToken(guildId) {
+  const cfg = ensureServerConfig(guildId);
+  const useServerToken = Boolean(cfg.youtube.youtubeTokens?.access_token);
+  const t = useServerToken ? cfg.youtube.youtubeTokens : store.shared.youtubeTokens;
   if (!t || !t.access_token) return null;
   if (t.expiry_date && Date.now() < t.expiry_date - 60_000) return t.access_token;
-  if (!t.refresh_token || !store.shared.youtubeClientId || !store.shared.youtubeClientSecret) {
-    return t.access_token;
-  }
+  const creds = useServerToken
+    ? getEffectiveYoutubeOAuthCreds(guildId)
+    : { clientId: store.shared.youtubeClientId, clientSecret: store.shared.youtubeClientSecret };
+  if (!t.refresh_token || !creds.clientId || !creds.clientSecret) return t.access_token;
   try {
-    const body = new URLSearchParams({
-      client_id: store.shared.youtubeClientId,
-      client_secret: store.shared.youtubeClientSecret,
-      refresh_token: t.refresh_token,
-      grant_type: 'refresh_token',
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      body: new URLSearchParams({
+        client_id: creds.clientId,
+        client_secret: creds.clientSecret,
+        refresh_token: t.refresh_token,
+        grant_type: 'refresh_token',
+      }),
     });
-    const res = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', body });
     const data = await res.json();
     if (data.access_token) {
-      store.shared.youtubeTokens = {
-        ...t,
-        access_token: data.access_token,
-        expiry_date: Date.now() + Number(data.expires_in || 3600) * 1000,
-      };
+      const updated = { ...t, access_token: data.access_token, expiry_date: Date.now() + Number(data.expires_in || 3600) * 1000 };
+      if (useServerToken) cfg.youtube.youtubeTokens = updated;
+      else store.shared.youtubeTokens = updated;
       schedulePersist();
       return data.access_token;
     }
@@ -774,60 +749,64 @@ async function getValidYoutubeAccessToken() {
 }
 
 async function sendYouTubeChatMessage(rt, text) {
-  const liveChatId = rt.platforms.youtube.liveChatId;
-  const token = await getValidYoutubeAccessToken();
-  if (!liveChatId || !token) return false;
+  if (!rt.platforms.youtube.liveChatId) return { ok: false, error: 'YouTube live chat not active' };
+  const token = await getValidYoutubeAccessToken(rt.guildId);
+  if (!token) return { ok: false, error: 'YouTube Mod OAuth not connected' };
   const res = await fetch('https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet', {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       snippet: {
-        liveChatId,
+        liveChatId: rt.platforms.youtube.liveChatId,
         type: 'textMessageEvent',
         textMessageDetails: { messageText: String(text).slice(0, 200) },
       },
     }),
   });
-  return res.ok;
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try { detail = (await res.json()).error?.message || detail; } catch (_) {}
+    return { ok: false, error: detail };
+  }
+  return { ok: true };
 }
 
 async function sendKickChatMessage(guildId, text) {
   const cfg = ensureServerConfig(guildId);
   const token = cfg.mod.kickTokens?.access_token;
   const broadcasterId = Number(cfg.mod.kickBroadcasterUserId || 0);
-  if (!token || !broadcasterId) return false;
+  if (!token) return { ok: false, error: 'Kick Mod OAuth not connected' };
+  if (!broadcasterId) return { ok: false, error: 'Missing Kick Broadcaster User ID' };
   const res = await fetch('https://api.kick.com/public/v1/chat', {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      broadcaster_user_id: broadcasterId,
-      content: String(text).slice(0, 500),
-      type: 'user',
-    }),
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ broadcaster_user_id: broadcasterId, content: String(text).slice(0, 500), type: 'user' }),
   });
-  return res.ok;
+  return res.ok ? { ok: true } : { ok: false, error: `Kick HTTP ${res.status}` };
 }
 
+// ============================================================================
+// FAST CUSTOM !COMMANDS + AUTO-MOD
+// ============================================================================
 async function evaluateAutoMod(guildId, platform, author, messageText, messageId) {
   const cfg = ensureServerConfig(guildId);
   const rt = getRuntime(guildId);
   const text = String(messageText || '').trim();
   if (!text) return;
 
-  // Custom !commands
-  if (cfg.mod.commands && cfg.mod.commands.length > 0) {
+  if (cfg.mod.commands?.length) {
     const lower = text.toLowerCase();
     for (const cmd of cfg.mod.commands) {
-      if (cmd.trigger && lower === cmd.trigger.toLowerCase()) {
-        if (platform === 'youtube') await sendYouTubeChatMessage(rt, cmd.reply);
-        if (platform === 'kick') await sendKickChatMessage(guildId, cmd.reply);
-        addActivity(rt, 'mod', `Replied to ${cmd.trigger}`, `on ${platform}`);
+      const trig = String(cmd.trigger || '').trim().toLowerCase();
+      const reply = String(cmd.reply || '').trim();
+      if (!trig || !reply) continue;
+      if (lower === trig || lower.startsWith(`${trig} `)) {
+        const cdKey = `${platform}:${trig}`;
+        if (Date.now() - (rt.commandCooldowns.get(cdKey) || 0) < 2000) return;
+        rt.commandCooldowns.set(cdKey, Date.now());
+        const res = platform === 'youtube' ? await sendYouTubeChatMessage(rt, reply) : await sendKickChatMessage(guildId, reply);
+        if (res.ok) addActivity(rt, 'mod', `Replied to ${trig}`, `${author} on ${platform}`);
+        else addActivity(rt, 'error', `Command ${trig} failed`, res.error);
         return;
       }
     }
@@ -835,23 +814,19 @@ async function evaluateAutoMod(guildId, platform, author, messageText, messageId
 
   if (!cfg.mod.enabled) return;
   let violation = null;
-  if (cfg.mod.blockLinks && /(https?:\/\/|www\.|discord\.gg\/)/i.test(text)) {
-    violation = 'Link blocked';
-  } else if (cfg.mod.blockCaps && text.length >= 12) {
+  if (cfg.mod.blockLinks && /(https?:\/\/|www\.|discord\.gg\/)/i.test(text)) violation = 'Link blocked';
+  else if (cfg.mod.blockCaps && text.length >= 12) {
     const letters = text.replace(/[^a-zA-Z]/g, '');
-    if (letters.length >= 10 && letters.replace(/[^A-Z]/g, '').length / letters.length > 0.75) {
-      violation = 'Excessive caps';
-    }
+    if (letters.length >= 10 && letters.replace(/[^A-Z]/g, '').length / letters.length > 0.75) violation = 'Excessive caps';
   } else if (cfg.mod.bannedWords?.length) {
     const lower = text.toLowerCase();
     const hit = cfg.mod.bannedWords.find((w) => w && lower.includes(w.toLowerCase()));
     if (hit) violation = `Banned word (${hit})`;
   }
-
   if (violation) {
     addActivity(rt, 'mod', `Auto-Mod: ${violation}`, `${author} (${platform})`);
     if (platform === 'youtube' && messageId) {
-      const token = await getValidYoutubeAccessToken();
+      const token = await getValidYoutubeAccessToken(guildId);
       if (token) {
         fetch(`https://www.googleapis.com/youtube/v3/liveChat/messages?id=${encodeURIComponent(messageId)}`, {
           method: 'DELETE',
@@ -862,12 +837,16 @@ async function evaluateAutoMod(guildId, platform, author, messageText, messageId
   }
 }
 
+// ============================================================================
+// AUTOMATIC ZERO-QUOTA YOUTUBE LIVE WATCHER (RUNS SIMULTANEOUSLY PER SERVER)
+// ============================================================================
 function stopYoutubePoller(rt) {
   if (rt.platforms.youtube.pollTimer) {
     clearTimeout(rt.platforms.youtube.pollTimer);
     rt.platforms.youtube.pollTimer = null;
   }
   rt.platforms.youtube.liveChatId = null;
+  rt.platforms.youtube.activeVideoId = null;
   rt.platforms.youtube.nextPageToken = null;
   rt.platforms.youtube.status = 'offline';
   rt.platforms.youtube.message = 'Offline';
@@ -876,11 +855,7 @@ function stopYoutubePoller(rt) {
 async function pollYoutubeForGuild(guildId) {
   const cfg = ensureServerConfig(guildId);
   const rt = getRuntime(guildId);
-  if (!cfg.youtube.enabled) {
-    stopYoutubePoller(rt);
-    broadcastState();
-    return;
-  }
+  if (!cfg.youtube.enabled) { stopYoutubePoller(rt); broadcastState(); return; }
 
   const apiKey = getEffectiveYoutubeApiKey(cfg);
   if (!apiKey) {
@@ -891,53 +866,69 @@ async function pollYoutubeForGuild(guildId) {
   }
 
   try {
-    let videoId = (cfg.youtube.liveVideoId || '').trim();
+    // Step 1: Find live video ID with ZERO API quota using /channel/<id>/live
+    let videoId = extractYouTubeVideoId(cfg.youtube.liveVideoId);
     if (!videoId && cfg.youtube.channelId) {
-      const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=id&channelId=${encodeURIComponent(cfg.youtube.channelId)}&eventType=live&type=video&key=${encodeURIComponent(apiKey)}`;
-      const sRes = await fetch(searchUrl);
-      const sData = await sRes.json();
-      videoId = sData.items?.[0]?.id?.videoId || '';
+      videoId = await detectLiveVideoIdZeroQuota(cfg.youtube.channelId);
     }
 
     if (!videoId) {
+      const wasLive = rt.platforms.youtube.status === 'live';
+      rt.platforms.youtube.liveChatId = null;
+      rt.platforms.youtube.activeVideoId = null;
+      rt.platforms.youtube.nextPageToken = null;
       rt.platforms.youtube.status = 'offline';
-      rt.platforms.youtube.message = 'Channel is offline right now';
+      rt.platforms.youtube.message = 'Auto-watching (channel offline)';
+      if (wasLive) await endServerSession(guildId);
       broadcastState();
-      rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), 60_000);
+      rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), 35_000);
       return;
     }
 
-    if (!rt.platforms.youtube.liveChatId) {
-      const vUrl = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(apiKey)}`;
-      const vRes = await fetch(vUrl);
+    // Step 2: Get activeLiveChatId (only 1 API unit!)
+    if (!rt.platforms.youtube.liveChatId || rt.platforms.youtube.activeVideoId !== videoId) {
+      const vRes = await fetch(`https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(apiKey)}`);
       const vData = await vRes.json();
       const chatId = vData.items?.[0]?.liveStreamingDetails?.activeLiveChatId || null;
       if (!chatId) {
+        const wasLive = rt.platforms.youtube.status === 'live';
+        rt.platforms.youtube.liveChatId = null;
         rt.platforms.youtube.status = 'offline';
-        rt.platforms.youtube.message = 'Live chat not active';
+        rt.platforms.youtube.message = 'Auto-watching (waiting for live chat)';
+        if (wasLive) await endServerSession(guildId);
         broadcastState();
-        rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), 45_000);
+        rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), 30_000);
         return;
       }
       rt.platforms.youtube.liveChatId = chatId;
+      rt.platforms.youtube.activeVideoId = videoId;
+      rt.platforms.youtube.nextPageToken = null;
       rt.platforms.youtube.status = 'live';
-      rt.platforms.youtube.message = `Live (${videoId})`;
+      rt.platforms.youtube.message = `LIVE now (${videoId})`;
+      addActivity(rt, 'system', `Stream detected LIVE (${videoId})`, 'Auto-connected to YouTube Live Chat');
       if (cfg.discord.autoJoinOnLive && cfg.discord.voiceChannelId && !rt.connection) {
-        connectGuildVoice(guildId, cfg.discord.voiceChannelId).catch(() => {});
+        connectGuildVoice(guildId, cfg.discord.voiceChannelId).catch((err) => {
+          addActivity(rt, 'error', 'Auto-join VC failed', err.message);
+        });
       }
       broadcastState();
     }
 
+    // Step 3: Poll Live Chat messages
     const chatUrl = `https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=${encodeURIComponent(rt.platforms.youtube.liveChatId)}&part=snippet,authorDetails&key=${encodeURIComponent(apiKey)}${rt.platforms.youtube.nextPageToken ? `&pageToken=${encodeURIComponent(rt.platforms.youtube.nextPageToken)}` : ''}`;
     const cRes = await fetch(chatUrl);
     const cData = await cRes.json();
 
     if (cData.error) {
+      const msg = cData.error.message || 'YouTube API error';
+      const ended = /liveChatEnded|notFound|disabled/i.test(msg);
       rt.platforms.youtube.liveChatId = null;
+      rt.platforms.youtube.activeVideoId = null;
       rt.platforms.youtube.status = 'offline';
-      rt.platforms.youtube.message = cData.error.message || 'YouTube API error';
+      rt.platforms.youtube.message = ended ? 'Stream ended — auto-watching' : msg;
+      if (ended) await endServerSession(guildId);
       broadcastState();
-      rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), 30_000);
+      rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), 25_000);
       return;
     }
 
@@ -948,9 +939,7 @@ async function pollYoutubeForGuild(guildId) {
       for (const item of cData.items) {
         if (rt.platforms.youtube.seenIds.has(item.id)) continue;
         rt.platforms.youtube.seenIds.add(item.id);
-        if (rt.platforms.youtube.seenIds.size > 500) {
-          rt.platforms.youtube.seenIds.clear();
-        }
+        if (rt.platforms.youtube.seenIds.size > 500) rt.platforms.youtube.seenIds.clear();
         const snip = item.snippet || {};
         const author = item.authorDetails?.displayName || 'Viewer';
         if (snip.type === 'superChatEvent' && snip.superChatDetails) {
@@ -988,28 +977,23 @@ async function pollYoutubeForGuild(guildId) {
       }
     }
 
-    const delay = Math.max(5000, Number(cData.pollingIntervalMillis || 7000));
+    const delay = Math.max(2500, Math.min(Number(cData.pollingIntervalMillis || 3500), 6000));
     rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), delay);
   } catch (err) {
     rt.platforms.youtube.status = 'offline';
     rt.platforms.youtube.message = err.message;
     broadcastState();
-    rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), 30_000);
+    rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), 25_000);
   }
 }
 
 // ============================================================================
-// KICK PUSHER WEBSOCKET (PER SERVER)
+// STABLE KICK PUSHER WEBSOCKET (WITH KEEP-ALIVE PING)
 // ============================================================================
 function stopKickClient(rt) {
-  if (rt.platforms.kick.reconnectTimer) {
-    clearTimeout(rt.platforms.kick.reconnectTimer);
-    rt.platforms.kick.reconnectTimer = null;
-  }
-  if (rt.platforms.kick.ws) {
-    try { rt.platforms.kick.ws.close(); } catch (_) {}
-    rt.platforms.kick.ws = null;
-  }
+  if (rt.platforms.kick.reconnectTimer) { clearTimeout(rt.platforms.kick.reconnectTimer); rt.platforms.kick.reconnectTimer = null; }
+  if (rt.platforms.kick.pingTimer) { clearInterval(rt.platforms.kick.pingTimer); rt.platforms.kick.pingTimer = null; }
+  if (rt.platforms.kick.ws) { try { rt.platforms.kick.ws.close(); } catch (_) {} rt.platforms.kick.ws = null; }
   rt.platforms.kick.status = 'offline';
   rt.platforms.kick.message = 'Not connected';
 }
@@ -1021,25 +1005,24 @@ function startKickClient(guildId) {
 
   if (!cfg.kick.enabled || !cfg.kick.chatroomId || !WebSocketImpl) {
     rt.platforms.kick.status = 'offline';
-    rt.platforms.kick.message = !cfg.kick.enabled ? 'Not connected' : 'Missing Chatroom ID';
+    rt.platforms.kick.message = !cfg.kick.enabled ? 'Off' : 'Missing Chatroom ID';
     broadcastState();
     return;
   }
 
-  const pusherUrl = 'wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0-rc2&flash=false';
-  const ws = new WebSocketImpl(pusherUrl);
+  const ws = new WebSocketImpl('wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0-rc2&flash=false');
   rt.platforms.kick.ws = ws;
   rt.platforms.kick.status = 'connecting';
-  rt.platforms.kick.message = 'Connecting to Kick...';
+  rt.platforms.kick.message = 'Connecting...';
   broadcastState();
 
   const onOpen = () => {
-    ws.send(JSON.stringify({
-      event: 'pusher:subscribe',
-      data: { auth: '', channel: `chatrooms.${cfg.kick.chatroomId}.v2` },
-    }));
+    ws.send(JSON.stringify({ event: 'pusher:subscribe', data: { auth: '', channel: `chatrooms.${cfg.kick.chatroomId}.v2` } }));
     rt.platforms.kick.status = 'live';
     rt.platforms.kick.message = `Connected (${cfg.kick.channelSlug || cfg.kick.chatroomId})`;
+    rt.platforms.kick.pingTimer = setInterval(() => {
+      try { ws.send(JSON.stringify({ event: 'pusher:ping', data: {} })); } catch (_) {}
+    }, 30_000);
     broadcastState();
   };
 
@@ -1048,12 +1031,8 @@ function startKickClient(guildId) {
       const payload = JSON.parse(typeof raw === 'string' ? raw : raw.data?.toString() || raw.toString());
       if (payload.event === 'App\\Events\\ChatMessageEvent') {
         const msg = JSON.parse(payload.data);
-        const author = msg.sender?.username || 'Kick Viewer';
-        await evaluateAutoMod(guildId, 'kick', author, msg.content, msg.id);
-      } else if (
-        payload.event === 'App\\Events\\SubscriptionEvent' ||
-        payload.event === 'App\\Events\\GiftedSubscriptionsEvent'
-      ) {
+        await evaluateAutoMod(guildId, 'kick', msg.sender?.username || 'Kick Viewer', msg.content, msg.id);
+      } else if (payload.event === 'App\\Events\\SubscriptionEvent' || payload.event === 'App\\Events\\GiftedSubscriptionsEvent') {
         const ev = JSON.parse(payload.data);
         await triggerServerAlert(guildId, {
           platform: 'kick',
@@ -1068,36 +1047,29 @@ function startKickClient(guildId) {
   };
 
   const onClose = () => {
+    if (rt.platforms.kick.pingTimer) { clearInterval(rt.platforms.kick.pingTimer); rt.platforms.kick.pingTimer = null; }
     if (cfg.kick.enabled) {
       rt.platforms.kick.status = 'offline';
       rt.platforms.kick.message = 'Reconnecting...';
       broadcastState();
-      rt.platforms.kick.reconnectTimer = setTimeout(() => startKickClient(guildId), 10_000);
+      rt.platforms.kick.reconnectTimer = setTimeout(() => startKickClient(guildId), 12_000);
     }
   };
 
   if (typeof ws.on === 'function') {
-    ws.on('open', onOpen);
-    ws.on('message', onMessage);
-    ws.on('close', onClose);
-    ws.on('error', () => {});
+    ws.on('open', onOpen); ws.on('message', onMessage); ws.on('close', onClose); ws.on('error', () => {});
   } else {
-    ws.addEventListener('open', onOpen);
-    ws.addEventListener('message', onMessage);
-    ws.addEventListener('close', onClose);
+    ws.addEventListener('open', onOpen); ws.addEventListener('message', onMessage); ws.addEventListener('close', onClose);
   }
 }
 
 // ============================================================================
-// AUTO-COMMENT SCHEDULER (PER SERVER)
+// AUTO-COMMENT SCHEDULER
 // ============================================================================
 function syncAutoCommentTimer(guildId) {
   const cfg = ensureServerConfig(guildId);
   const rt = getRuntime(guildId);
-  if (rt.autoCommentTimer) {
-    clearInterval(rt.autoCommentTimer);
-    rt.autoCommentTimer = null;
-  }
+  if (rt.autoCommentTimer) { clearInterval(rt.autoCommentTimer); rt.autoCommentTimer = null; }
   if (!cfg.mod.autoCommentEnabled || !cfg.mod.autoComments?.length) return;
   const intervalMs = Math.max(1, Number(cfg.mod.autoCommentIntervalMin || 5)) * 60_000;
   rt.autoCommentTimer = setInterval(async () => {
@@ -1105,9 +1077,9 @@ function syncAutoCommentTimer(guildId) {
     if (!msgs.length) return;
     const msg = msgs[rt.autoCommentIdx % msgs.length];
     rt.autoCommentIdx += 1;
-    await sendYouTubeChatMessage(rt, msg);
-    await sendKickChatMessage(guildId, msg);
-    addActivity(rt, 'mod', 'Auto-comment posted', msg);
+    const ytRes = await sendYouTubeChatMessage(rt, msg);
+    const kickRes = await sendKickChatMessage(guildId, msg);
+    if (ytRes.ok || kickRes.ok) addActivity(rt, 'mod', 'Auto-comment posted', msg);
   }, intervalMs);
 }
 
@@ -1115,11 +1087,7 @@ function syncAutoCommentTimer(guildId) {
 // DISCORD CLIENT
 // ============================================================================
 const discordClient = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildVoiceStates,
-    GatewayIntentBits.GuildMessages,
-  ],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildMessages],
 });
 
 discordClient.once(Events.ClientReady, (c) => {
@@ -1147,42 +1115,37 @@ discordClient.on(Events.GuildDelete, (guild) => {
     stopYoutubePoller(rt);
     stopKickClient(rt);
     if (rt.autoCommentTimer) clearInterval(rt.autoCommentTimer);
-    if (rt.connection) {
-      try { rt.connection.destroy(); } catch (_) {}
-    }
+    if (rt.connection) { try { rt.connection.destroy(); } catch (_) {} }
     runtimes.delete(guild.id);
   }
   broadcastState();
 });
 
 // ============================================================================
-// STATE SERIALIZER (MATCHES dashboard.html EXACTLY)
+// STATE SERIALIZER
 // ============================================================================
 function buildState() {
   const ready = discordClient.isReady();
   const user = discordClient.user;
   const clientId = user?.id || '';
-  const inviteUrl = clientId
-    ? `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=36817920&scope=bot%20applications.commands`
-    : '';
-  const adminInviteUrl = clientId
-    ? `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=8&scope=bot%20applications.commands`
-    : '';
+  const inviteUrl = clientId ? `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=36817920&scope=bot%20applications.commands` : '';
+  const adminInviteUrl = clientId ? `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=8&scope=bot%20applications.commands` : '';
 
   const guilds = [];
   for (const guild of discordClient.guilds.cache.values()) {
     const cfg = ensureServerConfig(guild.id);
     const rt = getRuntime(guild.id);
-
     const voiceChannels = guild.channels.cache
       .filter((ch) => ch.type === ChannelType.GuildVoice || ch.type === ChannelType.GuildStageVoice)
       .sort((a, b) => a.rawPosition - b.rawPosition)
       .map((ch) => ({ id: ch.id, name: ch.name }));
-
     const textChannels = guild.channels.cache
       .filter((ch) => ch.type === ChannelType.GuildText || ch.type === ChannelType.GuildAnnouncement)
       .sort((a, b) => a.rawPosition - b.rawPosition)
       .map((ch) => ({ id: ch.id, name: ch.name }));
+
+    const serverYtConnected = Boolean(cfg.youtube.youtubeTokens?.access_token);
+    const effectiveYtConnected = serverYtConnected || Boolean(store.shared.youtubeTokens?.access_token);
 
     guilds.push({
       id: guild.id,
@@ -1190,25 +1153,11 @@ function buildState() {
       iconUrl: guild.iconURL({ size: 128 }) || null,
       memberCount: guild.memberCount || 0,
       platforms: {
-        youtube: {
-          status: rt.platforms.youtube.status || 'offline',
-          message: rt.platforms.youtube.message || 'Offline',
-        },
-        kick: {
-          status: rt.platforms.kick.status || 'offline',
-          message: rt.platforms.kick.message || 'Not connected',
-        },
-        streamelements: {
-          status: cfg.streamelements.enabled ? 'online' : 'offline',
-          message: cfg.streamelements.enabled ? 'Configured' : 'Disabled',
-        },
+        youtube: { status: rt.platforms.youtube.status || 'offline', message: rt.platforms.youtube.message || 'Offline' },
+        kick: { status: rt.platforms.kick.status || 'offline', message: rt.platforms.kick.message || 'Not connected' },
+        streamelements: { status: cfg.streamelements.enabled ? 'online' : 'offline', message: cfg.streamelements.enabled ? 'Configured' : 'Disabled' },
       },
-      voice: {
-        connected: Boolean(rt.connection),
-        channelName: rt.voiceChannelName || null,
-        queueLength: rt.queue.length,
-        speaking: rt.speaking,
-      },
+      voice: { connected: Boolean(rt.connection), channelName: rt.voiceChannelName || null, queueLength: rt.queue.length, speaking: rt.speaking },
       session: {
         currencyTotals: rt.session.currencyTotals,
         superchatCount: rt.session.superchatCount,
@@ -1217,13 +1166,9 @@ function buildState() {
       },
       activity: rt.activity,
       history: (cfg.history || []).map((h) => ({
-        id: h.id,
-        endedAt: h.endedAt,
-        currencyTotals: h.currencyTotals || {},
-        superchatCount: h.superchatCount || 0,
-        membershipCount: h.membershipCount || 0,
-        kickSubCount: h.kickSubCount || 0,
-        alertCount: h.alertCount || 0,
+        id: h.id, endedAt: h.endedAt, currencyTotals: h.currencyTotals || {},
+        superchatCount: h.superchatCount || 0, membershipCount: h.membershipCount || 0,
+        kickSubCount: h.kickSubCount || 0, alertCount: h.alertCount || 0,
       })),
       voiceChannels,
       textChannels,
@@ -1232,16 +1177,25 @@ function buildState() {
         youtube: {
           enabled: Boolean(cfg.youtube.enabled),
           channelId: cfg.youtube.channelId || '',
+          channelLabel: cfg.youtube.channelLabel || '',
           liveVideoId: cfg.youtube.liveVideoId || '',
           hasOwnApiKey: Boolean(cfg.youtube.apiKey),
+          clientId: cfg.youtube.clientId || '',
+          hasOwnClientSecret: Boolean(cfg.youtube.clientSecret),
+          youtubeModConnected: effectiveYtConnected,
+          hasOwnYoutubeMod: serverYtConnected,
         },
-        kick: { ...cfg.kick },
-        streamelements: {
-          enabled: Boolean(cfg.streamelements.enabled),
-          hasJwt: Boolean(cfg.streamelements.jwt),
+        kick: {
+          enabled: Boolean(cfg.kick.enabled),
+          channelSlug: cfg.kick.channelSlug || '',
+          chatroomId: cfg.kick.chatroomId || '',
+          clientId: cfg.kick.clientId || '',
+          hasOwnClientSecret: Boolean(cfg.kick.clientSecret),
         },
+        streamelements: { enabled: Boolean(cfg.streamelements.enabled), hasJwt: Boolean(cfg.streamelements.jwt) },
         audio: { ...cfg.audio },
         mod: {
+          youtubeConnected: effectiveYtConnected,
           kickConnected: Boolean(cfg.mod.kickTokens?.access_token),
           enabled: Boolean(cfg.mod.enabled),
           blockLinks: Boolean(cfg.mod.blockLinks),
@@ -1268,10 +1222,13 @@ function buildState() {
       ready,
       inviteUrl,
       adminInviteUrl,
+      persistenceMode,
     },
     shared: {
       youtubeModConnected: Boolean(store.shared.youtubeTokens?.access_token),
       hasYoutubeApiKey: Boolean(SHARED_YOUTUBE_API_KEY),
+      youtubeClientId: store.shared.youtubeClientId || '',
+      kickClientId: store.shared.kickClientId || '',
     },
     guilds,
   };
@@ -1280,9 +1237,7 @@ function buildState() {
 function broadcastState() {
   if (SSE_CLIENTS.size === 0) return;
   const payload = `event: status\ndata: ${JSON.stringify(buildState())}\n\n`;
-  for (const res of SSE_CLIENTS) {
-    try { res.write(payload); } catch (_) {}
-  }
+  for (const res of SSE_CLIENTS) { try { res.write(payload); } catch (_) {} }
 }
 
 // ============================================================================
@@ -1292,88 +1247,96 @@ const app = express();
 app.use(express.json({ limit: '4mb' }));
 
 function getBaseUrl(req) {
-  if (process.env.RENDER_EXTERNAL_URL) {
-    return process.env.RENDER_EXTERNAL_URL.replace(/\/+$/, '');
-  }
-  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
-  return `${proto}://${req.headers.host}`;
+  if (process.env.RENDER_EXTERNAL_URL) return process.env.RENDER_EXTERNAL_URL.replace(/\/+$/, '');
+  return `${req.headers['x-forwarded-proto'] || req.protocol || 'https'}://${req.headers.host}`;
 }
 
 function requireAuth(req, res, next) {
   const token = (req.headers['x-auth-token'] || req.query.token || '').toString().trim();
-  if (!token || !AUTH_TOKENS.has(token)) {
-    return res.status(401).json({ ok: false, error: 'Unauthorized' });
-  }
+  if (!token || !AUTH_TOKENS.has(token)) return res.status(401).json({ ok: false, error: 'Unauthorized' });
   return next();
 }
 
 app.get('/health', (_req, res) => {
-  res.status(200).json({
-    ok: true,
-    status: 'alive',
-    ready: discordClient.isReady(),
-    guilds: discordClient.guilds.cache.size,
-  });
+  res.status(200).json({ ok: true, status: 'alive', ready: discordClient.isReady(), guilds: discordClient.guilds.cache.size, persistence: persistenceMode });
 });
 
-app.get('/', (_req, res) => {
-  res.sendFile(path.join(__dirname, 'dashboard.html'));
-});
+app.get('/', (_req, res) => res.sendFile(path.join(__dirname, 'dashboard.html')));
 
 app.post('/api/login', (req, res) => {
   const password = String(req.body?.password || '').trim();
-  if (!password || password !== DASHBOARD_PASSWORD) {
-    return res.status(401).json({ ok: false, error: 'Invalid dashboard password' });
-  }
+  if (!password || password !== DASHBOARD_PASSWORD) return res.status(401).json({ ok: false, error: 'Invalid dashboard password' });
   const token = crypto.randomBytes(24).toString('hex');
   AUTH_TOKENS.add(token);
   return res.json({ ok: true, token });
 });
 
-app.get('/api/auth/verify', requireAuth, (_req, res) => {
-  res.json({ ok: true });
-});
-
-app.get('/api/status', requireAuth, (_req, res) => {
-  res.json({ ok: true, data: buildState() });
-});
+app.get('/api/auth/verify', requireAuth, (_req, res) => res.json({ ok: true }));
+app.get('/api/status', requireAuth, (_req, res) => res.json({ ok: true, data: buildState() }));
 
 app.get('/api/events', requireAuth, (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
-
   res.write(`event: status\ndata: ${JSON.stringify(buildState())}\n\n`);
   SSE_CLIENTS.add(res);
-
-  const hb = setInterval(() => {
-    try { res.write(': ping\n\n'); } catch (_) {}
-  }, 25_000);
-
-  req.on('close', () => {
-    clearInterval(hb);
-    SSE_CLIENTS.delete(res);
-  });
+  const hb = setInterval(() => { try { res.write(': ping\n\n'); } catch (_) {} }, 25_000);
+  req.on('close', () => { clearInterval(hb); SSE_CLIENTS.delete(res); });
 });
 
-// Shared OAuth config
+// 1-Click Auto-Setup Endpoints (Resolve @handle/URL & Kick Username automatically)
+app.post('/api/servers/:guildId/quick-youtube', requireAuth, async (req, res) => {
+  try {
+    const guildId = req.params.guildId;
+    const cfg = ensureServerConfig(guildId);
+    const rt = getRuntime(guildId);
+    const input = String(req.body?.input || '').trim();
+    const resolved = await resolveYouTubeInput(input);
+    cfg.youtube.enabled = true;
+    cfg.youtube.channelId = resolved.channelId;
+    cfg.youtube.channelLabel = resolved.channelTitle || input;
+    cfg.youtube.liveVideoId = '';
+    stopYoutubePoller(rt);
+    pollYoutubeForGuild(guildId);
+    schedulePersist();
+    broadcastState();
+    res.json({ ok: true, resolved, data: buildState() });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/servers/:guildId/quick-kick', requireAuth, async (req, res) => {
+  try {
+    const guildId = req.params.guildId;
+    const cfg = ensureServerConfig(guildId);
+    const input = String(req.body?.input || '').trim();
+    const resolved = await resolveKickChannel(input);
+    cfg.kick.enabled = true;
+    cfg.kick.channelSlug = resolved.channelSlug;
+    cfg.kick.chatroomId = resolved.chatroomId;
+    if (resolved.broadcasterUserId) cfg.mod.kickBroadcasterUserId = resolved.broadcasterUserId;
+    startKickClient(guildId);
+    schedulePersist();
+    broadcastState();
+    res.json({ ok: true, resolved, data: buildState() });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
 app.post('/api/shared/config', requireAuth, (req, res) => {
   const b = req.body || {};
   if (typeof b.youtubeClientId === 'string') store.shared.youtubeClientId = b.youtubeClientId.trim();
-  if (typeof b.youtubeClientSecret === 'string' && b.youtubeClientSecret.trim()) {
-    store.shared.youtubeClientSecret = b.youtubeClientSecret.trim();
-  }
+  if (typeof b.youtubeClientSecret === 'string' && b.youtubeClientSecret.trim()) store.shared.youtubeClientSecret = b.youtubeClientSecret.trim();
   if (typeof b.kickClientId === 'string') store.shared.kickClientId = b.kickClientId.trim();
-  if (typeof b.kickClientSecret === 'string' && b.kickClientSecret.trim()) {
-    store.shared.kickClientSecret = b.kickClientSecret.trim();
-  }
+  if (typeof b.kickClientSecret === 'string' && b.kickClientSecret.trim()) store.shared.kickClientSecret = b.kickClientSecret.trim();
   schedulePersist();
   broadcastState();
   res.json({ ok: true, data: buildState() });
 });
 
-// Export / Import all servers config
 app.get('/api/config/export', requireAuth, (_req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Content-Disposition', 'attachment; filename="dhayre-tts-servers-config.json"');
@@ -1382,16 +1345,13 @@ app.get('/api/config/export', requireAuth, (_req, res) => {
 
 app.post('/api/config/import', requireAuth, (req, res) => {
   const cfg = req.body?.config;
-  if (!cfg || typeof cfg !== 'object') {
-    return res.status(400).json({ ok: false, error: 'Invalid config JSON' });
-  }
+  if (!cfg || typeof cfg !== 'object') return res.status(400).json({ ok: false, error: 'Invalid config JSON' });
   applyLoadedSnapshot(cfg);
   schedulePersist();
   broadcastState();
   res.json({ ok: true, data: buildState() });
 });
 
-// Per-server endpoints
 app.post('/api/servers/:guildId/discord', requireAuth, (req, res) => {
   const cfg = ensureServerConfig(req.params.guildId);
   const b = req.body || {};
@@ -1406,27 +1366,15 @@ app.post('/api/servers/:guildId/discord', requireAuth, (req, res) => {
 });
 
 app.post('/api/servers/:guildId/join', requireAuth, async (req, res) => {
-  try {
-    await connectGuildVoice(req.params.guildId, req.body?.voiceChannelId);
-    res.json({ ok: true, data: buildState() });
-  } catch (err) {
-    res.status(400).json({ ok: false, error: err.message });
-  }
+  try { await connectGuildVoice(req.params.guildId, req.body?.voiceChannelId); res.json({ ok: true, data: buildState() }); }
+  catch (err) { res.status(400).json({ ok: false, error: err.message }); }
 });
 
-app.post('/api/servers/:guildId/leave', requireAuth, (req, res) => {
-  disconnectGuildVoice(req.params.guildId);
-  res.json({ ok: true, data: buildState() });
-});
+app.post('/api/servers/:guildId/leave', requireAuth, (req, res) => { disconnectGuildVoice(req.params.guildId); res.json({ ok: true, data: buildState() }); });
 
 app.post('/api/servers/:guildId/leave-server', requireAuth, async (req, res) => {
-  try {
-    const guild = discordClient.guilds.cache.get(req.params.guildId);
-    if (guild) await guild.leave();
-    res.json({ ok: true, data: buildState() });
-  } catch (err) {
-    res.status(400).json({ ok: false, error: err.message });
-  }
+  try { const g = discordClient.guilds.cache.get(req.params.guildId); if (g) await g.leave(); res.json({ ok: true, data: buildState() }); }
+  catch (err) { res.status(400).json({ ok: false, error: err.message }); }
 });
 
 app.post('/api/servers/:guildId/youtube', requireAuth, (req, res) => {
@@ -1435,11 +1383,11 @@ app.post('/api/servers/:guildId/youtube', requireAuth, (req, res) => {
   const rt = getRuntime(guildId);
   const b = req.body || {};
   cfg.youtube.enabled = Boolean(b.enabled);
-  cfg.youtube.channelId = String(b.channelId || '').trim();
-  cfg.youtube.liveVideoId = String(b.liveVideoId || '').trim();
-  if (typeof b.apiKey === 'string' && b.apiKey.trim()) {
-    cfg.youtube.apiKey = b.apiKey.trim();
-  }
+  if (typeof b.channelId === 'string') cfg.youtube.channelId = b.channelId.trim();
+  cfg.youtube.liveVideoId = extractYouTubeVideoId(b.liveVideoId);
+  if (typeof b.apiKey === 'string' && b.apiKey.trim()) cfg.youtube.apiKey = b.apiKey.trim();
+  if (typeof b.clientId === 'string') cfg.youtube.clientId = b.clientId.trim();
+  if (typeof b.clientSecret === 'string' && b.clientSecret.trim()) cfg.youtube.clientSecret = b.clientSecret.trim();
   stopYoutubePoller(rt);
   if (cfg.youtube.enabled) pollYoutubeForGuild(guildId);
   schedulePersist();
@@ -1452,8 +1400,10 @@ app.post('/api/servers/:guildId/kick', requireAuth, (req, res) => {
   const cfg = ensureServerConfig(guildId);
   const b = req.body || {};
   cfg.kick.enabled = Boolean(b.enabled);
-  cfg.kick.channelSlug = String(b.channelSlug || '').trim();
-  cfg.kick.chatroomId = String(b.chatroomId || '').trim();
+  if (typeof b.channelSlug === 'string') cfg.kick.channelSlug = extractKickSlug(b.channelSlug);
+  if (typeof b.chatroomId === 'string') cfg.kick.chatroomId = b.chatroomId.trim();
+  if (typeof b.clientId === 'string') cfg.kick.clientId = b.clientId.trim();
+  if (typeof b.clientSecret === 'string' && b.clientSecret.trim()) cfg.kick.clientSecret = b.clientSecret.trim();
   startKickClient(guildId);
   schedulePersist();
   broadcastState();
@@ -1464,9 +1414,7 @@ app.post('/api/servers/:guildId/streamelements', requireAuth, (req, res) => {
   const cfg = ensureServerConfig(req.params.guildId);
   const b = req.body || {};
   cfg.streamelements.enabled = Boolean(b.enabled);
-  if (typeof b.jwt === 'string' && b.jwt.trim()) {
-    cfg.streamelements.jwt = b.jwt.trim();
-  }
+  if (typeof b.jwt === 'string' && b.jwt.trim()) cfg.streamelements.jwt = b.jwt.trim();
   schedulePersist();
   broadcastState();
   res.json({ ok: true, data: buildState() });
@@ -1506,19 +1454,8 @@ app.post('/api/servers/:guildId/audio/test', requireAuth, async (req, res) => {
   res.json({ ok: true, data: buildState() });
 });
 
-app.post('/api/servers/:guildId/audio/skip', requireAuth, (req, res) => {
-  const rt = getRuntime(req.params.guildId);
-  try { rt.player.stop(true); } catch (_) {}
-  res.json({ ok: true, data: buildState() });
-});
-
-app.post('/api/servers/:guildId/audio/clear', requireAuth, (req, res) => {
-  const rt = getRuntime(req.params.guildId);
-  rt.queue = [];
-  try { rt.player.stop(true); } catch (_) {}
-  broadcastState();
-  res.json({ ok: true, data: buildState() });
-});
+app.post('/api/servers/:guildId/audio/skip', requireAuth, (req, res) => { try { getRuntime(req.params.guildId).player.stop(true); } catch (_) {} res.json({ ok: true, data: buildState() }); });
+app.post('/api/servers/:guildId/audio/clear', requireAuth, (req, res) => { const rt = getRuntime(req.params.guildId); rt.queue = []; try { rt.player.stop(true); } catch (_) {} broadcastState(); res.json({ ok: true, data: buildState() }); });
 
 app.post('/api/servers/:guildId/mod', requireAuth, (req, res) => {
   const guildId = req.params.guildId;
@@ -1546,83 +1483,73 @@ app.post('/api/servers/:guildId/mod/send-chat', requireAuth, async (req, res) =>
   const target = String(req.body?.target || 'both');
   const message = String(req.body?.message || '').trim();
   if (!message) return res.status(400).json({ ok: false, error: 'Message is empty' });
-
+  const errors = [];
   let sentAny = false;
   if (target === 'both' || target === 'youtube') {
-    if (await sendYouTubeChatMessage(rt, message)) sentAny = true;
+    const r = await sendYouTubeChatMessage(rt, message);
+    if (r.ok) sentAny = true; else errors.push(`YT: ${r.error}`);
   }
   if (target === 'both' || target === 'kick') {
-    if (await sendKickChatMessage(guildId, message)) sentAny = true;
+    const r = await sendKickChatMessage(guildId, message);
+    if (r.ok) sentAny = true; else errors.push(`Kick: ${r.error}`);
   }
-  addActivity(rt, 'mod', sentAny ? 'Chat message sent' : 'Chat send attempted (check OAuth)', message);
-  res.json({ ok: true, data: buildState() });
+  if (sentAny) { addActivity(rt, 'mod', 'Chat message sent', message); return res.json({ ok: true, data: buildState() }); }
+  const errMsg = errors.join(' | ') || 'Could not send message';
+  addActivity(rt, 'error', 'Chat send failed', errMsg);
+  return res.status(400).json({ ok: false, error: errMsg, data: buildState() });
 });
 
-app.post('/api/servers/:guildId/session/end', requireAuth, async (req, res) => {
-  await endServerSession(req.params.guildId);
-  res.json({ ok: true, data: buildState() });
-});
+app.post('/api/servers/:guildId/session/end', requireAuth, async (req, res) => { await endServerSession(req.params.guildId); res.json({ ok: true, data: buildState() }); });
 
 app.get('/api/servers/:guildId/session/:id/csv', requireAuth, (req, res) => {
-  const guildId = req.params.guildId;
-  const id = req.params.id;
-  const cfg = ensureServerConfig(guildId);
-  const rt = getRuntime(guildId);
-  let alerts = [];
-  if (id === 'current') {
-    alerts = rt.session.alerts;
-  } else {
-    const found = (cfg.history || []).find((h) => h.id === id);
-    alerts = found?.alerts || [];
-  }
+  const cfg = ensureServerConfig(req.params.guildId);
+  const rt = getRuntime(req.params.guildId);
+  const alerts = req.params.id === 'current' ? rt.session.alerts : ((cfg.history || []).find((h) => h.id === req.params.id)?.alerts || []);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="earnings-${guildId}-${id}.csv"`);
+  res.setHeader('Content-Disposition', `attachment; filename="earnings-${req.params.guildId}-${req.params.id}.csv"`);
   res.send(buildCsvFromAlerts(alerts));
 });
 
-// ============================================================================
-// OAUTH ROUTES (YOUTUBE MODERATOR + KICK MODERATOR)
-// ============================================================================
+// OAuth Routes
 app.get('/auth/youtube', requireAuth, (req, res) => {
-  if (!store.shared.youtubeClientId || !store.shared.youtubeClientSecret) {
-    return res.status(400).send('Save your YouTube Client ID & Client Secret in Mod & Auto-Chat first.');
-  }
+  const guildId = String(req.query.guildId || '').trim();
+  const creds = getEffectiveYoutubeOAuthCreds(guildId);
+  if (!creds.clientId || !creds.clientSecret) return res.status(400).send('Save your YouTube Client ID & Secret first.');
   const state = crypto.randomBytes(16).toString('hex');
-  OAUTH_STATES.set(state, { kind: 'youtube', createdAt: Date.now() });
+  OAUTH_STATES.set(state, { kind: 'youtube', guildId, createdAt: Date.now() });
   const redirectUri = `${getBaseUrl(req)}/auth/youtube/callback`;
-  const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(store.shared.youtubeClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent('https://www.googleapis.com/auth/youtube.force-ssl')}&access_type=offline&prompt=consent&state=${encodeURIComponent(state)}`;
-  res.redirect(authUrl);
+  res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(creds.clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent('https://www.googleapis.com/auth/youtube.force-ssl')}&access_type=offline&prompt=consent&state=${encodeURIComponent(state)}`);
 });
 
 app.get('/auth/youtube/callback', async (req, res) => {
   const { code, state } = req.query;
   const st = OAUTH_STATES.get(String(state || ''));
   OAUTH_STATES.delete(String(state || ''));
-  if (!code || !st || st.kind !== 'youtube') {
-    return res.status(400).send('Invalid or expired YouTube OAuth state.');
-  }
+  if (!code || !st || st.kind !== 'youtube') return res.status(400).send('Invalid or expired YouTube OAuth state.');
   try {
-    const redirectUri = `${getBaseUrl(req)}/auth/youtube/callback`;
-    const body = new URLSearchParams({
-      code: String(code),
-      client_id: store.shared.youtubeClientId,
-      client_secret: store.shared.youtubeClientSecret,
-      redirect_uri: redirectUri,
-      grant_type: 'authorization_code',
+    const creds = getEffectiveYoutubeOAuthCreds(st.guildId);
+    const tRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      body: new URLSearchParams({
+        code: String(code),
+        client_id: creds.clientId,
+        client_secret: creds.clientSecret,
+        redirect_uri: `${getBaseUrl(req)}/auth/youtube/callback`,
+        grant_type: 'authorization_code',
+      }),
     });
-    const tRes = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', body });
     const data = await tRes.json();
-    if (!data.access_token) {
-      return res.status(400).send(`YouTube OAuth failed: ${data.error_description || data.error || 'Unknown error'}`);
+    if (!data.access_token) return res.status(400).send(`YouTube OAuth failed: ${data.error_description || data.error}`);
+    const tokenObj = { access_token: data.access_token, refresh_token: data.refresh_token || '', expiry_date: Date.now() + Number(data.expires_in || 3600) * 1000 };
+    if (st.guildId) {
+      const cfg = ensureServerConfig(st.guildId);
+      cfg.youtube.youtubeTokens = { ...tokenObj, refresh_token: tokenObj.refresh_token || cfg.youtube.youtubeTokens?.refresh_token || '' };
+    } else {
+      store.shared.youtubeTokens = { ...tokenObj, refresh_token: tokenObj.refresh_token || store.shared.youtubeTokens?.refresh_token || '' };
     }
-    store.shared.youtubeTokens = {
-      access_token: data.access_token,
-      refresh_token: data.refresh_token || store.shared.youtubeTokens?.refresh_token || '',
-      expiry_date: Date.now() + Number(data.expires_in || 3600) * 1000,
-    };
     schedulePersist();
     broadcastState();
-    return res.send('<h3>YouTube Moderator Connected!</h3><p>You can close this tab and return to Dhayre Alert Studio.</p>');
+    return res.send('<h3>YouTube Moderator Connected!</h3><p>Close this tab and return to Dhayre Alert Studio.</p>');
   } catch (err) {
     return res.status(500).send(`YouTube OAuth error: ${err.message}`);
   }
@@ -1631,53 +1558,42 @@ app.get('/auth/youtube/callback', async (req, res) => {
 app.get('/auth/kick', requireAuth, (req, res) => {
   const guildId = String(req.query.guildId || '').trim();
   if (!guildId) return res.status(400).send('Missing guildId.');
-  if (!store.shared.kickClientId || !store.shared.kickClientSecret) {
-    return res.status(400).send('Save your Kick App Client ID & Client Secret in Mod & Auto-Chat first.');
-  }
+  const creds = getEffectiveKickOAuthCreds(guildId);
+  if (!creds.clientId || !creds.clientSecret) return res.status(400).send('Save your Kick Client ID & Secret first.');
   const state = crypto.randomBytes(16).toString('hex');
   const verifier = crypto.randomBytes(32).toString('base64url');
   const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
   OAUTH_STATES.set(state, { kind: 'kick', guildId, verifier, createdAt: Date.now() });
   const redirectUri = `${getBaseUrl(req)}/auth/kick/callback`;
-  const authUrl = `https://id.kick.com/oauth/authorize?response_type=code&client_id=${encodeURIComponent(store.shared.kickClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${encodeURIComponent('chat:write moderation:ban channel:read')}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&state=${encodeURIComponent(state)}`;
-  res.redirect(authUrl);
+  res.redirect(`https://id.kick.com/oauth/authorize?response_type=code&client_id=${encodeURIComponent(creds.clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${encodeURIComponent('chat:write moderation:ban channel:read')}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&state=${encodeURIComponent(state)}`);
 });
 
 app.get('/auth/kick/callback', async (req, res) => {
   const { code, state } = req.query;
   const st = OAUTH_STATES.get(String(state || ''));
   OAUTH_STATES.delete(String(state || ''));
-  if (!code || !st || st.kind !== 'kick') {
-    return res.status(400).send('Invalid or expired Kick OAuth state.');
-  }
+  if (!code || !st || st.kind !== 'kick') return res.status(400).send('Invalid or expired Kick OAuth state.');
   try {
-    const redirectUri = `${getBaseUrl(req)}/auth/kick/callback`;
-    const body = new URLSearchParams({
-      grant_type: 'authorization_code',
-      client_id: store.shared.kickClientId,
-      client_secret: store.shared.kickClientSecret,
-      redirect_uri: redirectUri,
-      code_verifier: st.verifier,
-      code: String(code),
-    });
+    const creds = getEffectiveKickOAuthCreds(st.guildId);
     const tRes = await fetch('https://id.kick.com/oauth/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: creds.clientId,
+        client_secret: creds.clientSecret,
+        redirect_uri: `${getBaseUrl(req)}/auth/kick/callback`,
+        code_verifier: st.verifier,
+        code: String(code),
+      }),
     });
     const data = await tRes.json();
-    if (!data.access_token) {
-      return res.status(400).send(`Kick OAuth failed: ${data.error_description || data.error || 'Unknown error'}`);
-    }
+    if (!data.access_token) return res.status(400).send(`Kick OAuth failed: ${data.error_description || data.error}`);
     const cfg = ensureServerConfig(st.guildId);
-    cfg.mod.kickTokens = {
-      access_token: data.access_token,
-      refresh_token: data.refresh_token || '',
-      expiry_date: Date.now() + Number(data.expires_in || 3600) * 1000,
-    };
+    cfg.mod.kickTokens = { access_token: data.access_token, refresh_token: data.refresh_token || '', expiry_date: Date.now() + Number(data.expires_in || 3600) * 1000 };
     schedulePersist();
     broadcastState();
-    return res.send('<h3>Kick Moderator Connected for this server!</h3><p>You can close this tab and return to Dhayre Alert Studio.</p>');
+    return res.send('<h3>Kick Moderator Connected!</h3><p>Close this tab and return to Dhayre Alert Studio.</p>');
   } catch (err) {
     return res.status(500).send(`Kick OAuth error: ${err.message}`);
   }
@@ -1688,20 +1604,9 @@ app.get('/auth/kick/callback', async (req, res) => {
 // ============================================================================
 async function main() {
   await loadPersistentStore();
-
-  const server = http.createServer(app);
-  server.listen(PORT, () => {
-    console.log(`[Server] Dhayre Alert TTS Dashboard running on port ${PORT}`);
-  });
-
-  if (!DISCORD_TOKEN) {
-    console.error('[Discord] Missing DISCORD_TOKEN environment variable');
-    return;
-  }
+  http.createServer(app).listen(PORT, () => console.log(`[Server] Dhayre Alert TTS Dashboard running on port ${PORT}`));
+  if (!DISCORD_TOKEN) { console.error('[Discord] Missing DISCORD_TOKEN'); return; }
   await discordClient.login(DISCORD_TOKEN);
 }
 
-main().catch((err) => {
-  console.error('[Fatal]', err);
-  process.exit(1);
-});
+main().catch((err) => { console.error('[Fatal]', err); process.exit(1); });
