@@ -61,6 +61,7 @@
     .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.7); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
     .modal-bg.show { display: flex; }
     .modal { width: 100%; max-width: 440px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+      .hidden { display: none !important; }
   </style>
 </head>
 <body>
@@ -170,9 +171,11 @@
               </div>
               <label>Per-Server YouTube OAuth Client Secret</label>
               <input id="yt-client-secret" type="password" placeholder="Keep saved if blank" />
-              <div class="flex" style="margin-top:10px;">
+              <div class="flex" style="margin-top:10px;align-items:center;">
                 <button class="secondary" onclick="saveYoutubeAdvanced()">Save Advanced YouTube</button>
-                <button class="success" onclick="startYouTubeOAuth(true)">Connect YouTube Mod (This Server)</button>
+                <span class="pill" id="srv-yt-auth-pill">Not signed in</span>
+                <button class="success" id="btn-srv-yt-auth" onclick="startYouTubeOAuth(true)">Connect YouTube Mod (This Server)</button>
+                <button class="danger hidden" id="btn-srv-yt-signout" onclick="signOutOAuth('youtube','server')">Sign Out</button>
               </div>
             </details>
           </div>
@@ -194,9 +197,11 @@
                 <div><label>Kick Channel Slug</label><input id="kick-slug" /></div>
                 <div><label>Kick Chatroom ID</label><input id="kick-chatroom" /></div>
               </div>
-              <div class="flex" style="margin-top:10px;">
+              <div class="flex" style="margin-top:10px;align-items:center;">
                 <button class="secondary" onclick="saveKickAdvanced()">Save Kick</button>
-                <button class="success" onclick="startKickOAuth()">Connect Kick Mod</button>
+                <span class="pill" id="srv-kick-auth-pill">Not signed in</span>
+                <button class="success" id="btn-srv-kick-auth" onclick="startKickOAuth()">Connect Kick Mod</button>
+                <button class="danger hidden" id="btn-srv-kick-signout" onclick="signOutOAuth('kick','server')">Sign Out</button>
               </div>
             </details>
           </div>
@@ -246,6 +251,19 @@
 
         <!-- TAB 4: !COMMANDS & MOD -->
         <section id="tab-mod" class="tab">
+          <div class="card">
+            <div class="flex" style="justify-content:space-between;align-items:center;">
+              <div>
+                <h3 style="margin-bottom:4px;">YouTube Mod Account (This Server)</h3>
+                <div class="muted" id="mod-yt-account-desc">Not signed in — connect a YouTube Moderator account to reply in live chat.</div>
+              </div>
+              <div class="flex" style="align-items:center;">
+                <span class="pill" id="mod-yt-auth-pill">Not signed in</span>
+                <button class="success" id="btn-mod-yt-auth" onclick="startYouTubeOAuth(true)">Connect YouTube Mod</button>
+                <button class="danger hidden" id="btn-mod-yt-signout" onclick="signOutActiveYouTube()">Sign Out</button>
+              </div>
+            </div>
+          </div>
           <div class="card">
             <div class="flex" style="justify-content:space-between;">
               <div>
@@ -319,9 +337,11 @@
               <div><label>Shared Kick Client ID</label><input id="shared-kick-id" /></div>
               <div><label>Shared Kick Client Secret</label><input id="shared-kick-sec" type="password" placeholder="Keep saved if blank" /></div>
             </div>
-            <div class="flex" style="margin-top:10px;">
+            <div class="flex" style="margin-top:10px;align-items:center;">
               <button class="secondary" onclick="saveSharedOAuth()">Save Shared OAuth</button>
-              <button class="success" onclick="startYouTubeOAuth(false)">Connect Shared YouTube Mod</button>
+              <span class="pill" id="shared-yt-auth-pill">Not signed in</span>
+              <button class="success" id="btn-shared-yt-auth" onclick="startYouTubeOAuth(false)">Connect Shared YouTube Mod</button>
+              <button class="danger hidden" id="btn-shared-yt-signout" onclick="signOutOAuth('youtube','shared')">Sign Out</button>
             </div>
           </details>
         </section>
@@ -516,7 +536,7 @@
           <div class="creator-card ${g.id === activeGuildId ? 'selected' : ''}" onclick="switchGuild('${g.id}')">
             <div class="flex" style="justify-content:space-between;">
               <strong>${escapeHtml(g.name)}</strong>
-              <span class="pill ${ytLive ? 'live' : ''}">${ytLive ? 'YT LIVE' : 'Auto-Watching'}</span>
+              <span class="pill ${ytLive ? 'live' : ''}">${ytLive ? 'LIVE NOW' : 'Off Stream'}</span>
             </div>
             <div class="muted" style="margin-top:6px;">
               VC: ${g.voice?.connected ? escapeHtml(g.voice.channelName || 'Connected') : 'Standby'} •
@@ -530,7 +550,7 @@
       document.getElementById('quick-title').textContent = `Quick Controls — ${g.name}`;
 
       const ytPill = document.getElementById('yt-pill');
-      ytPill.textContent = g.platforms?.youtube?.status === 'live' ? 'LIVE NOW' : (g.config?.youtube?.enabled ? 'Auto-Watching' : 'Off');
+      ytPill.textContent = g.platforms?.youtube?.status === 'live' ? 'LIVE NOW' : (g.config?.youtube?.enabled ? 'Off Stream' : 'Off');
       ytPill.className = 'pill ' + (g.platforms?.youtube?.status === 'live' ? 'live' : '');
       document.getElementById('yt-status-msg').textContent = g.platforms?.youtube?.message || 'Paste a YouTube @handle or link to start auto-watching.';
 
@@ -538,6 +558,94 @@
       kickPill.textContent = g.platforms?.kick?.status === 'live' ? 'Connected' : 'Off';
       kickPill.className = 'pill ' + (g.platforms?.kick?.status === 'live' ? 'live' : '');
       document.getElementById('kick-status-msg').textContent = g.platforms?.kick?.message || 'Paste Kick username to connect.';
+
+      // Update YouTube & Kick Mod Account Status (Connect vs Switch + Sign Out)
+      const ytCfg = g.config?.youtube || {};
+      const ownYt = Boolean(ytCfg.hasOwnYoutubeMod);
+      const effYt = Boolean(ytCfg.youtubeModConnected);
+      const sharedYt = Boolean(data.shared?.youtubeModConnected);
+      const effName = ytCfg.youtubeModChannel || '';
+      const ownName = ytCfg.ownYoutubeModChannel || '';
+      const sharedName = data.shared?.youtubeModChannel || '';
+
+      const srvYtPill = document.getElementById('srv-yt-auth-pill');
+      const srvYtBtn = document.getElementById('btn-srv-yt-auth');
+      const srvYtOut = document.getElementById('btn-srv-yt-signout');
+      if (ownYt) {
+        srvYtPill.textContent = ownName ? `Signed in: ${ownName}` : 'Signed in (This Server)';
+        srvYtPill.className = 'pill live';
+        srvYtBtn.textContent = 'Switch Account';
+        srvYtBtn.className = 'secondary';
+        srvYtOut.classList.remove('hidden');
+      } else if (sharedYt) {
+        srvYtPill.textContent = sharedName ? `Using Shared: ${sharedName}` : 'Using Shared Mod';
+        srvYtPill.className = 'pill live';
+        srvYtBtn.textContent = 'Use Different Account (This Server)';
+        srvYtBtn.className = 'secondary';
+        srvYtOut.classList.add('hidden');
+      } else {
+        srvYtPill.textContent = 'Not signed in';
+        srvYtPill.className = 'pill';
+        srvYtBtn.textContent = 'Connect YouTube Mod (This Server)';
+        srvYtBtn.className = 'success';
+        srvYtOut.classList.add('hidden');
+      }
+
+      const modYtPill = document.getElementById('mod-yt-auth-pill');
+      const modYtDesc = document.getElementById('mod-yt-account-desc');
+      const modYtBtn = document.getElementById('btn-mod-yt-auth');
+      const modYtOut = document.getElementById('btn-mod-yt-signout');
+      if (effYt) {
+        const who = effName ? effName : (ownYt ? 'Server YouTube Account' : 'Shared YouTube Account');
+        modYtPill.textContent = ownYt ? 'Signed in (Server)' : 'Signed in (Shared)';
+        modYtPill.className = 'pill live';
+        modYtDesc.textContent = `Logged in as: ${who}`;
+        modYtBtn.textContent = 'Switch Account';
+        modYtBtn.className = 'secondary';
+        modYtOut.classList.remove('hidden');
+      } else {
+        modYtPill.textContent = 'Not signed in';
+        modYtPill.className = 'pill';
+        modYtDesc.textContent = 'Not signed in — connect a YouTube Moderator account to reply in live chat.';
+        modYtBtn.textContent = 'Connect YouTube Mod';
+        modYtBtn.className = 'success';
+        modYtOut.classList.add('hidden');
+      }
+
+      const shPill = document.getElementById('shared-yt-auth-pill');
+      const shBtn = document.getElementById('btn-shared-yt-auth');
+      const shOut = document.getElementById('btn-shared-yt-signout');
+      if (sharedYt) {
+        shPill.textContent = sharedName ? `Signed in: ${sharedName}` : 'Signed in (Shared)';
+        shPill.className = 'pill live';
+        shBtn.textContent = 'Switch Shared Account';
+        shBtn.className = 'secondary';
+        shOut.classList.remove('hidden');
+      } else {
+        shPill.textContent = 'Not signed in';
+        shPill.className = 'pill';
+        shBtn.textContent = 'Connect Shared YouTube Mod';
+        shBtn.className = 'success';
+        shOut.classList.add('hidden');
+      }
+
+      const kickConn = Boolean(g.config?.mod?.kickConnected);
+      const kPill = document.getElementById('srv-kick-auth-pill');
+      const kBtn = document.getElementById('btn-srv-kick-auth');
+      const kOut = document.getElementById('btn-srv-kick-signout');
+      if (kickConn) {
+        kPill.textContent = 'Signed in';
+        kPill.className = 'pill live';
+        kBtn.textContent = 'Switch Kick Account';
+        kBtn.className = 'secondary';
+        kOut.classList.remove('hidden');
+      } else {
+        kPill.textContent = 'Not signed in';
+        kPill.className = 'pill';
+        kBtn.textContent = 'Connect Kick Mod';
+        kBtn.className = 'success';
+        kOut.classList.add('hidden');
+      }
 
       const feed = g.activity || [];
       document.getElementById('activity-feed').innerHTML = feed.length
@@ -731,6 +839,21 @@
       window.open('/auth/youtube' + qs, '_blank', 'noopener');
     }
     function startKickOAuth() { window.open(`/auth/kick?token=${encodeURIComponent(authToken)}&guildId=${encodeURIComponent(activeGuildId)}`, '_blank', 'noopener'); }
+    async function signOutOAuth(platform, scope) {
+      try {
+        const res = await apiFetch('/api/oauth/disconnect', {
+          method: 'POST',
+          body: JSON.stringify({ platform, scope, guildId: scope === 'server' ? activeGuildId : '' }),
+        });
+        if (res.data) applyState(res.data, false);
+        showToast(`${platform === 'youtube' ? 'YouTube' : 'Kick'} Mod signed out`);
+      } catch (err) { showToast(err.message); }
+    }
+    async function signOutActiveYouTube() {
+      const g = (lastState?.guilds || []).find((x) => x.id === activeGuildId);
+      const scope = g?.config?.youtube?.hasOwnYoutubeMod ? 'server' : 'shared';
+      await signOutOAuth('youtube', scope);
+    }
     function downloadCsv(id) { window.open(`/api/servers/${encodeURIComponent(activeGuildId)}/session/${encodeURIComponent(id)}/csv?token=${encodeURIComponent(authToken)}`, '_blank', 'noopener'); }
     function exportConfig() { window.open(`/api/config/export?token=${encodeURIComponent(authToken)}`, '_blank', 'noopener'); }
 
