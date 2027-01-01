@@ -119,7 +119,6 @@ async function detectLiveVideoIdZeroQuota(channelId) {
       const html = await res.text();
       const isLiveNow =
         /"isLiveNow"\s*:\s*true/.test(html) ||
-        /"isLive"\s*:\s*true/.test(html) ||
         /"liveBroadcastDetails"\s*:\s*\{[^}]*"isLiveNow"\s*:\s*true/.test(html);
 
       if (isLiveNow) {
@@ -163,7 +162,7 @@ async function detectLiveVideoIdViaApi(channelId, apiKey, accessToken) {
     if (!ids.length) return { videoId: '', error: null };
 
     const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
-    const url = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(ids.join(','))}${keyParam}`;
+    const url = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet&id=${encodeURIComponent(ids.join(','))}${keyParam}`;
     const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
     const res = await fetch(url, { headers });
     const data = await res.json();
@@ -172,7 +171,8 @@ async function detectLiveVideoIdViaApi(channelId, apiKey, accessToken) {
     }
     const liveItem = (data.items || []).find((it) => {
       const d = it.liveStreamingDetails;
-      return d && d.activeLiveChatId && !d.actualEndTime;
+      const status = it.snippet?.liveBroadcastContent;
+      return status === 'live' && d && d.actualStartTime && !d.actualEndTime && d.activeLiveChatId;
     });
     return { videoId: liveItem?.id || '', error: null };
   } catch (err) {
@@ -874,8 +874,12 @@ async function resolveActiveLiveChat(guildId, forceApiFallback = false) {
 
   const item = vData.items?.[0];
   const details = item?.liveStreamingDetails || {};
-  if (details.actualEndTime) {
-    return { ok: false, error: `Stream ${videoId} has already ended` };
+  const broadcastStatus = item?.snippet?.liveBroadcastContent || 'none';
+  if (details.actualEndTime || broadcastStatus === 'none') {
+    return { ok: false, error: 'Off Stream — auto-watching for live' };
+  }
+  if (broadcastStatus === 'upcoming' || !details.actualStartTime) {
+    return { ok: false, error: 'Off Stream — scheduled live has not started yet' };
   }
   const chatId = details.activeLiveChatId || null;
   if (!chatId) {
@@ -1175,11 +1179,13 @@ async function pollYoutubeForGuild(guildId, forceApiFallback = false) {
     if (rt.platforms.youtube.activeVideoId && Date.now() - (rt.platforms.youtube.lastLiveCheckAt || 0) > 45_000) {
       rt.platforms.youtube.lastLiveCheckAt = Date.now();
       try {
-        const vCheckUrl = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(rt.platforms.youtube.activeVideoId)}${keyParam}`;
+        const vCheckUrl = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet&id=${encodeURIComponent(rt.platforms.youtube.activeVideoId)}${keyParam}`;
         const vCheckRes = await fetch(vCheckUrl, { headers });
         const vCheckData = await vCheckRes.json();
-        const details = vCheckData.items?.[0]?.liveStreamingDetails;
-        if (!details || details.actualEndTime || !details.activeLiveChatId) {
+        const vItem = vCheckData.items?.[0];
+        const details = vItem?.liveStreamingDetails;
+        const bStatus = vItem?.snippet?.liveBroadcastContent;
+        if (!details || bStatus !== 'live' || details.actualEndTime || !details.activeLiveChatId) {
           console.log(`[YouTube][${guildId}] Stream ${rt.platforms.youtube.activeVideoId} ended (actualEndTime detected)`);
           await handleYoutubeStreamEnded(guildId, 'Off Stream — stream ended (auto-watching)');
           rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId, false), 20_000);
