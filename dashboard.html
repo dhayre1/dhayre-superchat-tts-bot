@@ -1,1323 +1,674 @@
+```html
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Dhayre Alert Studio — Multi-Server TTS Control</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dhayre Alert Studio — Easy Multi-Creator Mode</title>
   <style>
     :root {
-      --bg-base: #090b10;
-      --bg-surface: #0f131c;
-      --bg-elevated: #151b28;
-      --bg-input: #0b0e15;
-      --border: rgba(255, 255, 255, 0.08);
-      --border-strong: rgba(255, 255, 255, 0.16);
-      --text-primary: #f4f6fb;
-      --text-secondary: #98a2b3;
-      --text-muted: #667085;
-      --accent: #6366f1;
-      --accent-hover: #4f46e5;
-      --accent-soft: rgba(99, 102, 241, 0.14);
-      --discord: #5865f2;
-      --discord-hover: #4752c4;
-      --success: #10b981;
-      --success-soft: rgba(16, 185, 129, 0.14);
-      --warning: #f59e0b;
-      --warning-soft: rgba(245, 158, 11, 0.14);
-      --danger: #ef4444;
-      --danger-soft: rgba(239, 68, 68, 0.14);
-      --radius-sm: 8px;
-      --radius-md: 12px;
-      --radius-lg: 16px;
-      --shadow-card: 0 1px 2px rgba(0,0,0,0.4), 0 8px 24px rgba(0,0,0,0.22);
-      --sidebar-w: 256px;
-      --topbar-h: 64px;
+      --bg: #0b0e14; --panel: #131823; --card: #19202e; --border: #263044;
+      --text: #eef2ff; --muted: #94a3b8; --accent: #6366f1; --green: #22c55e;
+      --danger: #ef4444; --warn: #f59e0b;
     }
-
-    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-
-    body {
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-      background: var(--bg-base);
-      color: var(--text-primary);
-      min-height: 100vh;
-      line-height: 1.5;
-      -webkit-font-smoothing: antialiased;
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    button { cursor: pointer; font: inherit; border: 0; border-radius: 9px; padding: 9px 14px; font-weight: 600; background: var(--accent); color: #fff; }
+    button.secondary { background: #263044; color: var(--text); }
+    button.success { background: #16a34a; }
+    button.danger { background: #dc2626; }
+    button.sm { padding: 6px 10px; font-size: 12px; }
+    input, select, textarea {
+      width: 100%; background: #0f1420; color: var(--text); border: 1px solid var(--border);
+      border-radius: 9px; padding: 9px 11px; font: inherit; font-size: 14px;
     }
-
-    code, .mono { font-family: 'JetBrains Mono', monospace; }
-
-    #login-screen {
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-      background: radial-gradient(circle at 50% 0%, rgba(99, 102, 241, 0.14), transparent 55%), var(--bg-base);
-    }
-
-    .login-card {
-      width: 100%;
-      max-width: 400px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      padding: 32px 28px;
-      box-shadow: var(--shadow-card);
-    }
-
-    .brand-mark {
-      width: 40px; height: 40px; border-radius: 10px;
-      background: linear-gradient(135deg, #6366f1, #4f46e5);
-      display: inline-flex; align-items: center; justify-content: center;
-      font-weight: 700; font-size: 17px; color: #fff;
-      box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
-    }
-
-    .login-title { font-size: 20px; font-weight: 700; margin-top: 16px; letter-spacing: -0.02em; }
-    .login-sub { font-size: 13px; color: var(--text-secondary); margin-top: 4px; margin-bottom: 24px; }
-
-    #app-shell { display: none; min-height: 100vh; }
-
-    .sidebar {
-      position: fixed; top: 0; left: 0; bottom: 0; width: var(--sidebar-w);
-      background: var(--bg-surface); border-right: 1px solid var(--border);
-      display: flex; flex-direction: column; z-index: 40;
-    }
-
-    .sidebar-header {
-      height: var(--topbar-h); padding: 0 18px;
-      display: flex; align-items: center; gap: 11px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .sidebar-brand { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
-    .sidebar-badge {
-      font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;
-      padding: 2px 6px; border-radius: 99px; background: var(--accent-soft); color: #a5b4fc;
-    }
-
-    .sidebar-nav { flex: 1; padding: 12px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
-
-    .nav-item {
-      display: flex; align-items: center; gap: 11px;
-      padding: 10px 12px; border-radius: var(--radius-sm);
-      border: none; background: transparent; color: var(--text-secondary);
-      font-size: 13.5px; font-weight: 500; cursor: pointer;
-      transition: background 0.15s, color 0.15s; text-align: left; width: 100%;
-    }
-    .nav-item:hover { background: rgba(255,255,255,0.04); color: var(--text-primary); }
-    .nav-item.active { background: var(--accent-soft); color: #c7d2fe; font-weight: 600; }
-    .nav-item svg { width: 18px; height: 18px; flex-shrink: 0; opacity: 0.85; }
-
-    .sidebar-footer { padding: 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
-
-    .bot-mini-card {
-      display: flex; align-items: center; gap: 10px;
-      padding: 8px 10px; border-radius: var(--radius-sm);
-      background: var(--bg-elevated); border: 1px solid var(--border);
-    }
-
-    .bot-avatar {
-      width: 32px; height: 32px; border-radius: 50%; background: var(--discord);
-      object-fit: cover; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
-      font-weight: 700; font-size: 13px; color: #fff;
-    }
-
-    .main-wrap { margin-left: var(--sidebar-w); min-height: 100vh; display: flex; flex-direction: column; }
-
-    .topbar {
-      position: sticky; top: 0; height: var(--topbar-h);
-      background: rgba(9, 11, 16, 0.86); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-      border-bottom: 1px solid var(--border); padding: 0 20px;
-      display: flex; align-items: center; justify-content: space-between; gap: 10px; z-index: 30;
-    }
-
-    .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
-
-    .server-switcher-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 280px; width: 100%; }
-    .server-switcher {
-      background: var(--bg-elevated); border: 1px solid var(--border-strong);
-      border-radius: var(--radius-sm); color: var(--text-primary);
-      padding: 7px 10px; font-size: 13px; font-weight: 600; min-height: 38px;
-      width: 100%; outline: none; cursor: pointer;
-    }
-
-    .status-pills { display: flex; align-items: center; gap: 6px; }
-    .pill {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 4px 9px; border-radius: 99px; font-size: 11.5px; font-weight: 500;
-      background: var(--bg-elevated); border: 1px solid var(--border);
-      color: var(--text-secondary); white-space: nowrap;
-    }
-    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0; }
-    .dot.live, .dot.connected, .dot.online { background: var(--success); box-shadow: 0 0 8px rgba(16,185,129,0.65); }
-    .dot.connecting { background: var(--warning); }
-    .dot.error { background: var(--danger); }
-
-    .topbar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-
-    #conn-banner {
-      display: none; background: var(--warning-soft);
-      border-bottom: 1px solid rgba(245, 158, 11, 0.3); color: #fde68a;
-      padding: 10px 20px; font-size: 13px; align-items: center; justify-content: space-between; gap: 12px;
-    }
-    #conn-banner.show { display: flex; }
-
-    .content { padding: 22px; max-width: 1180px; width: 100%; margin: 0 auto; flex: 1; }
-    .tab-panel { display: none; animation: fadeIn 0.16s ease-out; }
-    .tab-panel.active { display: block; }
-    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-
-    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-    .stack { display: flex; flex-direction: column; gap: 16px; }
-
-    .card {
-      background: var(--bg-surface); border: 1px solid var(--border);
-      border-radius: var(--radius-md); padding: 20px; box-shadow: var(--shadow-card);
-    }
-    .card-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
-    .card-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
-    .card-desc { font-size: 12.5px; color: var(--text-secondary); margin-top: 2px; }
-
-    .kpi-card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 16px 18px; }
-    .kpi-label { font-size: 12px; font-weight: 500; color: var(--text-secondary); }
-    .kpi-value { font-size: 23px; font-weight: 700; margin-top: 6px; letter-spacing: -0.02em; }
-    .kpi-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 4px; }
-
-    .field { margin-bottom: 14px; }
-    .field:last-child { margin-bottom: 0; }
-    label { display: block; font-size: 12.5px; font-weight: 500; color: var(--text-secondary); margin-bottom: 6px; }
-
-    input[type="text"], input[type="password"], input[type="number"], input[type="url"], select, textarea {
-      width: 100%; background: var(--bg-input); border: 1px solid var(--border);
-      border-radius: var(--radius-sm); color: var(--text-primary); padding: 10px 12px;
-      font-size: 14px; font-family: inherit; outline: none; transition: border-color 0.15s, box-shadow 0.15s; min-height: 42px;
-    }
-    textarea { min-height: 82px; resize: vertical; }
-    input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18); }
-
-    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-
-    .toggle-row {
-      display: flex; align-items: center; justify-content: space-between; gap: 14px;
-      padding: 10px 0; border-bottom: 1px solid var(--border);
-    }
-    .toggle-row:last-child { border-bottom: none; padding-bottom: 0; }
-    .toggle-title { font-size: 13.5px; font-weight: 500; }
-    .toggle-sub { font-size: 12px; color: var(--text-secondary); }
-
-    .switch { position: relative; width: 42px; height: 24px; flex-shrink: 0; }
-    .switch input { opacity: 0; width: 0; height: 0; }
-    .slider { position: absolute; inset: 0; cursor: pointer; background: #272e3f; border-radius: 99px; transition: 0.2s; }
-    .slider:before { content: ""; position: absolute; height: 18px; width: 18px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: 0.2s; }
-    .switch input:checked + .slider { background: var(--accent); }
-    .switch input:checked + .slider:before { transform: translateX(18px); }
-
-    .btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-      padding: 9px 14px; min-height: 40px; border-radius: var(--radius-sm);
-      border: 1px solid transparent; font-size: 13.5px; font-weight: 600; font-family: inherit;
-      cursor: pointer; transition: all 0.15s; text-decoration: none; white-space: nowrap;
-    }
-    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-    .btn-primary { background: var(--accent); color: #fff; }
-    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
-    .btn-discord { background: var(--discord); color: #fff; }
-    .btn-discord:hover:not(:disabled) { background: var(--discord-hover); }
-    .btn-secondary { background: var(--bg-elevated); border-color: var(--border-strong); color: var(--text-primary); }
-    .btn-secondary:hover:not(:disabled) { background: #1d2436; }
-    .btn-success { background: var(--success); color: #052e16; }
-    .btn-danger { background: var(--danger-soft); border-color: rgba(239,68,68,0.3); color: #fca5a5; }
-    .btn-sm { padding: 6px 11px; min-height: 34px; font-size: 12.5px; }
-    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-
-    .server-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 12px; }
-    .server-card {
-      background: var(--bg-elevated); border: 1px solid var(--border);
-      border-radius: var(--radius-md); padding: 14px; display: flex; flex-direction: column; gap: 12px;
-    }
-    .server-card.selected { border-color: var(--accent); background: rgba(99, 102, 241, 0.08); }
-    .server-head { display: flex; align-items: center; gap: 11px; }
-    .server-icon {
-      width: 40px; height: 40px; border-radius: 10px; background: #22293a;
-      object-fit: cover; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
-      font-weight: 700; color: #c7d2fe;
-    }
-
-    .feed-list { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }
-    .feed-item {
-      display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
-      border-radius: var(--radius-sm); background: var(--bg-elevated); border: 1px solid var(--border); font-size: 13px;
-    }
-    .feed-badge { font-size: 10.5px; font-weight: 600; text-transform: uppercase; padding: 2px 7px; border-radius: 6px; flex-shrink: 0; margin-top: 2px; }
-    .badge-alert { background: var(--success-soft); color: #6ee7b7; }
-    .badge-mod { background: var(--warning-soft); color: #fcd34d; }
-    .badge-error { background: var(--danger-soft); color: #fca5a5; }
-    .badge-system { background: var(--accent-soft); color: #a5b4fc; }
-
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
-    th { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
-
-    .modal-backdrop {
-      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.72); backdrop-filter: blur(6px);
-      display: none; align-items: center; justify-content: center; padding: 16px; z-index: 80;
-    }
-    .modal-backdrop.open { display: flex; }
-    .modal {
-      width: 100%; max-width: 480px; background: var(--bg-surface);
-      border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
-      padding: 24px; box-shadow: 0 24px 60px rgba(0,0,0,0.6); max-height: 90vh; overflow-y: auto;
-    }
-
-    .perm-option {
-      display: flex; align-items: flex-start; gap: 10px; padding: 12px;
-      border-radius: var(--radius-sm); border: 1px solid var(--border);
-      background: var(--bg-elevated); cursor: pointer; margin-bottom: 8px;
-    }
-    .perm-option.active { border-color: var(--discord); background: rgba(88, 101, 242, 0.12); }
-
-    #toast-container {
-      position: fixed; bottom: 20px; right: 20px; display: flex; flex-direction: column;
-      gap: 8px; z-index: 100; max-width: calc(100vw - 32px);
-    }
-    .toast {
-      background: var(--bg-elevated); border: 1px solid var(--border-strong);
-      border-left: 3px solid var(--accent); color: var(--text-primary);
-      padding: 12px 16px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 500;
-      box-shadow: 0 10px 30px rgba(0,0,0,0.45);
-    }
-    .toast.success { border-left-color: var(--success); }
-    .toast.error { border-left-color: var(--danger); }
-
-    .mobile-nav {
-      display: none; position: fixed; bottom: 0; left: 0; right: 0;
-      background: rgba(15, 19, 28, 0.96); backdrop-filter: blur(12px);
-      border-top: 1px solid var(--border); padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
-      z-index: 50; justify-content: space-around;
-    }
-    .m-nav-btn {
-      display: flex; flex-direction: column; align-items: center; gap: 3px;
-      background: transparent; border: none; color: var(--text-muted);
-      font-size: 10.5px; font-weight: 500; padding: 6px 8px; border-radius: 8px; cursor: pointer; min-width: 52px;
-    }
-    .m-nav-btn.active { color: #a5b4fc; background: var(--accent-soft); }
-    .m-nav-btn svg { width: 19px; height: 19px; }
-
-    @media (max-width: 960px) {
-      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .grid-2 { grid-template-columns: 1fr; }
-    }
-    @media (max-width: 768px) {
-      .sidebar { display: none; }
-      .main-wrap { margin-left: 0; padding-bottom: 74px; }
-      .topbar { padding: 0 12px; }
-      .status-pills { display: none; }
-      .content { padding: 14px; }
-      .row-2 { grid-template-columns: 1fr; }
-      .mobile-nav { display: flex; }
-      #toast-container { bottom: 82px; right: 14px; left: 14px; }
-    }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+    details { margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: #101521; }
+    summary { cursor: pointer; font-size: 13px; color: var(--muted); font-weight: 600; }
+    .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .flex { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+    .card h3 { margin: 0 0 6px; font-size: 16px; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; background: #1f2937; }
+    .pill.live { background: rgba(34,197,94,0.18); color: #4ade80; }
+    #login-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .login-box { width: 100%; max-width: 380px; background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 24px; }
+    #app { display: none; min-height: 100vh; }
+    header { position: sticky; top: 0; z-index: 20; background: var(--panel); border-bottom: 1px solid var(--border); padding: 10px 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
+    nav { display: flex; gap: 6px; overflow-x: auto; padding: 10px 14px; background: #0f1420; border-bottom: 1px solid var(--border); }
+    nav button { background: transparent; color: var(--muted); white-space: nowrap; padding: 8px 13px; }
+    nav button.active { background: var(--accent); color: #fff; }
+    main { max-width: 1040px; margin: 0 auto; padding: 14px 14px 60px; }
+    .tab { display: none; }
+    .tab.active { display: block; }
+    .creator-card { background: #0f1420; border: 1px solid var(--border); border-radius: 12px; padding: 12px; cursor: pointer; }
+    .creator-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .toggle { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 14px; }
+    .toggle input { width: auto; }
+    .feed-item { padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
+    .feed-item.error { border-left: 3px solid var(--danger); background: rgba(239,68,68,0.08); }
+    .feed-item.mod { border-left: 3px solid var(--accent); }
+    .feed-item.superchat { border-left: 3px solid var(--warn); }
+    .table-wrap { width: 100%; overflow-x: auto; margin-top: 10px; border: 1px solid var(--border); border-radius: 10px; }
+    table.cmd-table { width: 100%; border-collapse: collapse; min-width: 580px; }
+    table.cmd-table th, table.cmd-table td { padding: 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; font-size: 13px; }
+    table.cmd-table th { background: #101521; color: var(--muted); font-weight: 600; font-size: 12px; }
+    table.cmd-table tr:last-child td { border-bottom: 0; }
+    table.cmd-table td.sr { width: 48px; text-align: center; font-weight: 700; color: var(--muted); }
+    table.cmd-table td.act { width: 88px; text-align: center; }
+    #toast { position: fixed; bottom: 18px; right: 18px; background: #1e293b; border: 1px solid var(--border); padding: 10px 14px; border-radius: 10px; display: none; z-index: 99; max-width: 340px; font-size: 13px; }
+    .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.7); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+    .modal-bg.show { display: flex; }
+    .modal { width: 100%; max-width: 440px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
   </style>
 </head>
 <body>
-
-  <section id="login-screen">
-    <div class="login-card">
-      <div class="brand-mark">D</div>
-      <h1 class="login-title">Dhayre Alert Studio</h1>
-      <p class="login-sub">Multi-server Super Chat TTS, Kick &amp; YouTube stream control.</p>
-      <form id="login-form">
-        <div class="field">
-          <label for="login-password">Dashboard Password</label>
-          <input id="login-password" type="password" placeholder="Enter your password" autocomplete="current-password" required />
-        </div>
-        <button id="login-btn" type="submit" class="btn btn-primary" style="width:100%;margin-top:6px;">Sign In</button>
-      </form>
-      <p id="login-error" style="color:#fca5a5;font-size:12.5px;margin-top:12px;display:none;"></p>
+  <div id="login-screen">
+    <div class="login-box">
+      <h2 style="margin:0 0 6px;">Dhayre Alert Studio</h2>
+      <p class="muted" style="margin:0 0 16px;">Auto-detects live streams across all your servers simultaneously.</p>
+      <label for="login-pass">Dashboard Password</label>
+      <input id="login-pass" type="password" placeholder="Enter password" />
+      <button style="width:100%;margin-top:14px;" onclick="login()">Sign In</button>
     </div>
-  </section>
+  </div>
 
-  <div id="app-shell">
-    <aside class="sidebar">
-      <div class="sidebar-header">
-        <div class="brand-mark" style="width:32px;height:32px;font-size:14px;border-radius:8px;">D</div>
-        <div style="min-width:0;">
-          <div class="sidebar-brand">Dhayre Studio</div>
-          <span class="sidebar-badge">Multi-Server</span>
-        </div>
+  <div id="app">
+    <header>
+      <div class="flex">
+        <strong id="bot-title">Dhayre Alert Studio</strong>
+        <select id="global-server-select" style="width:auto;min-width:180px;" onchange="switchGuild(this.value)">
+          <option value="">Loading...</option>
+        </select>
       </div>
-
-      <nav class="sidebar-nav">
-        <button class="nav-item active" data-tab="overview">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
-          Overview
-        </button>
-        <button class="nav-item" data-tab="servers">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-          Servers &amp; Channels
-        </button>
-        <button class="nav-item" data-tab="platforms">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
-          Platforms
-        </button>
-        <button class="nav-item" data-tab="audio">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
-          SFX &amp; TTS Studio
-        </button>
-        <button class="nav-item" data-tab="mod">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-          Mod &amp; Auto-Chat
-        </button>
-        <button class="nav-item" data-tab="earnings">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-          Earnings &amp; Backup
-        </button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <button class="btn btn-discord" style="width:100%;" onclick="openAddServerModal()">+ Add to Server</button>
-        <div class="bot-mini-card">
-          <div id="sidebar-avatar" class="bot-avatar">D</div>
-          <div style="min-width:0;flex:1;">
-            <div id="sidebar-bot-name" style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Connecting...</div>
-            <div id="sidebar-bot-meta" style="font-size:11px;color:var(--text-muted);">0 servers • --ms</div>
-          </div>
-        </div>
+      <div class="flex">
+        <span class="pill" id="pill-persist">Saving...</span>
+        <button class="secondary" onclick="refreshStatus(true)">Sync</button>
+        <button onclick="openInviteModal()">+ Add Server</button>
       </div>
-    </aside>
+    </header>
 
-    <div class="main-wrap">
-      <header class="topbar">
-        <div class="topbar-left">
-          <div class="server-switcher-wrap">
-            <select id="global-server-select" class="server-switcher" onchange="switchActiveGuild(this.value)">
-              <option value="">Loading servers...</option>
-            </select>
-          </div>
-          <div class="status-pills">
-            <span class="pill"><span id="dot-discord" class="dot"></span> Bot</span>
-            <span class="pill"><span id="dot-yt" class="dot"></span> YT</span>
-            <span class="pill"><span id="dot-kick" class="dot"></span> Kick</span>
-            <span class="pill"><span id="dot-se" class="dot"></span> SE</span>
-          </div>
-        </div>
-        <div class="topbar-actions">
-          <button class="btn btn-secondary btn-sm" onclick="refreshStatus(true)">Sync</button>
-          <button class="btn btn-discord btn-sm" onclick="openAddServerModal()">+ Add Server</button>
-        </div>
-      </header>
-
-      <div id="conn-banner">
-        <span>Reconnecting to bot server... Render free tier may take 20–40s to wake up.</span>
-        <button class="btn btn-secondary btn-sm" onclick="refreshStatus(true)">Retry</button>
-      </div>
-
-      <main class="content">
-        <div id="no-server-empty" class="card" style="display:none;text-align:center;padding:36px 20px;margin-bottom:16px;">
-          <h3 style="font-size:18px;margin-bottom:6px;">No Discord Server Connected Yet</h3>
-          <p style="font-size:13.5px;color:var(--text-secondary);margin-bottom:18px;">Add your bot to one or more Discord servers. Each server gets its own YouTube channel, Kick chatroom, SFX, and voice channel.</p>
-          <button class="btn btn-discord" onclick="openAddServerModal()">+ Add Bot to Discord Server</button>
-        </div>
-
-        <div id="workspace-panels">
-          <!-- TAB 1: OVERVIEW -->
-          <section id="tab-overview" class="tab-panel active">
-            <div class="grid-4">
-              <div class="kpi-card">
-                <div class="kpi-label">Voice Status</div>
-                <div id="kpi-vc" class="kpi-value" style="font-size:18px;">Standby</div>
-                <div id="kpi-vc-sub" class="kpi-sub">No VC selected</div>
-              </div>
-              <div class="kpi-card">
-                <div class="kpi-label">Session Super Chats</div>
-                <div id="kpi-sc" class="kpi-value">0</div>
-                <div id="kpi-sc-sub" class="kpi-sub">₹0 total</div>
-              </div>
-              <div class="kpi-card">
-                <div class="kpi-label">Members &amp; Kick Subs</div>
-                <div id="kpi-subs" class="kpi-value">0</div>
-                <div id="kpi-subs-sub" class="kpi-sub">0 YT • 0 Kick</div>
-              </div>
-              <div class="kpi-card">
-                <div class="kpi-label">Audio Queue</div>
-                <div id="kpi-queue" class="kpi-value">0</div>
-                <div id="kpi-queue-sub" class="kpi-sub">Idle</div>
-              </div>
-            </div>
-
-            <div class="grid-2">
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">Quick Controls — <span class="active-guild-label">Server</span></div>
-                    <div class="card-desc">Controls only affect the currently selected server.</div>
-                  </div>
-                </div>
-                <div class="btn-row" style="margin-top:0;">
-                  <button class="btn btn-primary" onclick="guildAction('/join', {}, 'Joined Voice Channel')">Join Saved VC</button>
-                  <button class="btn btn-secondary" onclick="guildAction('/leave', {}, 'Left Voice Channel')">Leave VC</button>
-                  <button class="btn btn-secondary" onclick="guildAction('/audio/test', {}, 'Test alert queued')">Send Test Alert</button>
-                  <button class="btn btn-secondary" onclick="guildAction('/audio/skip', {}, 'Skipped audio')">Skip Audio</button>
-                  <button class="btn btn-danger" onclick="guildAction('/audio/clear', {}, 'Queue cleared')">Clear Queue</button>
-                </div>
-              </div>
-
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">Live Activity Feed</div>
-                    <div class="card-desc">Real-time events for <span class="active-guild-label">this server</span>.</div>
-                  </div>
-                  <span class="pill"><span class="dot online"></span> Live</span>
-                </div>
-                <div id="activity-feed" class="feed-list"></div>
-              </div>
-            </div>
-          </section>
-
-          <!-- TAB 2: SERVERS & CHANNELS -->
-          <section id="tab-servers" class="tab-panel">
-            <div class="stack">
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">All Connected Servers (<span id="server-count">0</span>)</div>
-                    <div class="card-desc">Each server runs independently with its own YouTube/Kick stream, SFX, and voice player.</div>
-                  </div>
-                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                    <button class="btn btn-secondary btn-sm" onclick="refreshStatus(true)">Refresh</button>
-                    <button class="btn btn-discord btn-sm" onclick="openAddServerModal()">+ Add to Server</button>
-                  </div>
-                </div>
-                <div id="server-grid" class="server-grid"></div>
-              </div>
-
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">Channel Routing — <span class="active-guild-label">Server</span></div>
-                    <div class="card-desc">Set the voice &amp; alert text channels for this server.</div>
-                  </div>
-                </div>
-                <div class="row-2">
-                  <div class="field">
-                    <label for="sel-vc">Voice Channel (TTS &amp; SFX)</label>
-                    <select id="sel-vc"></select>
-                  </div>
-                  <div class="field">
-                    <label for="sel-tc">Alert &amp; CSV Summary Text Channel</label>
-                    <select id="sel-tc"></select>
-                  </div>
-                </div>
-                <div class="toggle-row">
-                  <div><div class="toggle-title">Auto-Join VC on Stream Start</div></div>
-                  <label class="switch"><input id="chk-auto-join" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="toggle-row">
-                  <div><div class="toggle-title">Auto-Leave VC on Stream End</div></div>
-                  <label class="switch"><input id="chk-auto-leave" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="toggle-row">
-                  <div><div class="toggle-title">Auto-Post CSV Earnings Summary</div></div>
-                  <label class="switch"><input id="chk-auto-csv" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="btn-row">
-                  <button class="btn btn-primary" onclick="saveDiscordConfig()">Save Server Routing</button>
-                  <button class="btn btn-secondary" onclick="joinSelectedVc()">Join Selected VC Now</button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- TAB 3: PLATFORMS -->
-          <section id="tab-platforms" class="tab-panel">
-            <div class="grid-2">
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">YouTube Live — <span class="active-guild-label">Server</span></div>
-                    <div id="yt-status-msg" class="card-desc">Channel is offline right now</div>
-                  </div>
-                  <label class="switch"><input id="yt-enabled" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="field">
-                  <label for="yt-channel-id">YouTube Channel ID (Unique per server)</label>
-                  <input id="yt-channel-id" type="text" placeholder="UC..." />
-                </div>
-                <div class="field">
-                  <label for="yt-video-id">Live Video ID (Optional — leave blank for auto-detect)</label>
-                  <input id="yt-video-id" type="text" placeholder="Auto-detected when live" />
-                </div>
-                <div class="field">
-                  <label for="yt-api-key">Optional Per-Server API Key <span id="yt-key-badge" style="color:var(--success);"></span></label>
-                  <input id="yt-api-key" type="password" placeholder="Leave blank to use shared Render key" />
-                </div>
-                <div class="btn-row">
-                  <button class="btn btn-primary" onclick="saveYouTube()">Save &amp; Connect YouTube</button>
-                </div>
-              </div>
-
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">Kick Live — <span class="active-guild-label">Server</span></div>
-                    <div id="kick-status-msg" class="card-desc">Not connected</div>
-                  </div>
-                  <label class="switch"><input id="kick-enabled" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="field">
-                  <label for="kick-slug">Kick Channel Name</label>
-                  <input id="kick-slug" type="text" placeholder="e.g. vishnurajputgaming" />
-                </div>
-                <div class="field">
-                  <label for="kick-chatroom">Kick Chatroom ID (Unique per creator)</label>
-                  <input id="kick-chatroom" type="text" placeholder="e.g. 125884884" />
-                </div>
-                <div class="btn-row">
-                  <button class="btn btn-primary" onclick="saveKick()">Save &amp; Connect Kick</button>
-                </div>
-              </div>
-
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">StreamElements (Optional)</div>
-                    <div id="se-status-msg" class="card-desc">Disabled</div>
-                  </div>
-                  <label class="switch"><input id="se-enabled" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="field">
-                  <label for="se-jwt">StreamElements JWT Token <span id="se-jwt-badge" style="color:var(--success);"></span></label>
-                  <input id="se-jwt" type="password" placeholder="Leave blank to keep saved JWT" />
-                </div>
-                <div class="btn-row">
-                  <button class="btn btn-primary" onclick="saveStreamElements()">Save StreamElements</button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- TAB 4: SFX & TTS STUDIO -->
-          <section id="tab-audio" class="tab-panel">
-            <div class="grid-2">
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">SFX &amp; TTS — <span class="active-guild-label">Server</span></div>
-                    <div class="card-desc">Each server can have its own intro sound and voice accent.</div>
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="sfx-preset">Intro Sound Effect</label>
-                  <select id="sfx-preset" onchange="toggleCustomSfxField()">
-                    <option value="royal_fanfare">Royal Fanfare (Built-in)</option>
-                    <option value="cash_register">Cash Register (Built-in)</option>
-                    <option value="arcade_coin">Arcade Coin (Built-in)</option>
-                    <option value="scifi_chime">Sci-Fi Chime (Built-in)</option>
-                    <option value="custom">Custom MP3 / WAV URL</option>
-                    <option value="none">No Intro Sound</option>
-                  </select>
-                </div>
-                <div id="custom-sfx-wrap" class="field" style="display:none;">
-                  <label for="custom-sfx-url">Direct Audio URL (.mp3 or .wav)</label>
-                  <input id="custom-sfx-url" type="url" placeholder="https://raw.githubusercontent.com/.../sound.mp3" />
-                </div>
-                <div class="row-2">
-                  <div class="field">
-                    <label for="tts-lang">TTS Language</label>
-                    <select id="tts-lang">
-                      <option value="en-IN">English (India)</option>
-                      <option value="hi">Hindi (India)</option>
-                      <option value="en-US">English (US)</option>
-                      <option value="en-GB">English (UK)</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="min-sc">Min Super Chat Amount</label>
-                    <input id="min-sc" type="number" min="0" step="1" value="0" />
-                  </div>
-                </div>
-                <div class="row-2">
-                  <div class="field">
-                    <label for="tts-vol">Volume (<span id="vol-label">90%</span>)</label>
-                    <input id="tts-vol" type="range" min="0.1" max="1.5" step="0.05" value="0.9" oninput="document.getElementById('vol-label').textContent=Math.round(this.value*100)+'%'" />
-                  </div>
-                  <div class="field">
-                    <label for="tts-speed">Speed (<span id="spd-label">1.0x</span>)</label>
-                    <input id="tts-speed" type="range" min="0.6" max="1.4" step="0.1" value="1.0" oninput="document.getElementById('spd-label').textContent=Number(this.value).toFixed(1)+'x'" />
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="alert-prefix">Spoken Template</label>
-                  <input id="alert-prefix" type="text" placeholder="{author} sent {amount}." />
-                </div>
-                <div class="toggle-row">
-                  <div><div class="toggle-title">Enable TTS Voice Reading</div></div>
-                  <label class="switch"><input id="chk-tts-on" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="toggle-row">
-                  <div><div class="toggle-title">Read YouTube Memberships</div></div>
-                  <label class="switch"><input id="chk-read-mem" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="toggle-row">
-                  <div><div class="toggle-title">Read Kick Subscriptions</div></div>
-                  <label class="switch"><input id="chk-read-kick" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="btn-row">
-                  <button class="btn btn-primary" onclick="saveAudioConfig()">Save SFX &amp; TTS</button>
-                </div>
-              </div>
-
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">Live Alert Simulator</div>
-                    <div class="card-desc">Plays in <span class="active-guild-label">this server's</span> voice channel.</div>
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="test-author">Test Viewer Name</label>
-                  <input id="test-author" type="text" value="Dhayre VIP" />
-                </div>
-                <div class="field">
-                  <label for="test-amount">Test Amount / Tier</label>
-                  <input id="test-amount" type="text" value="₹500 Super Chat" />
-                </div>
-                <div class="field">
-                  <label for="test-msg">Test Message</label>
-                  <textarea id="test-msg">Op gameplay bhai! Keep pushing rank!</textarea>
-                </div>
-                <div class="btn-row">
-                  <button class="btn btn-primary" onclick="sendCustomTestAlert()">Play Test Alert in VC</button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- TAB 5: MOD & AUTO-CHAT -->
-          <section id="tab-mod" class="tab-panel">
-            <div class="grid-2">
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">Auto-Mod &amp; !Commands — <span class="active-guild-label">Server</span></div>
-                    <div class="card-desc">Custom rules &amp; replies unique to this creator's stream.</div>
-                  </div>
-                  <label class="switch"><input id="mod-enabled" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="toggle-row">
-                  <div><div class="toggle-title">Block Links &amp; URLs</div></div>
-                  <label class="switch"><input id="mod-links" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="toggle-row">
-                  <div><div class="toggle-title">Block Excessive CAPS</div></div>
-                  <label class="switch"><input id="mod-caps" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="toggle-row">
-                  <div><div class="toggle-title">Block Rapid Spam</div></div>
-                  <label class="switch"><input id="mod-spam" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="field" style="margin-top:12px;">
-                  <label for="mod-words">Banned Words (comma separated)</label>
-                  <input id="mod-words" type="text" placeholder="scam, hack, free diamonds" />
-                </div>
-                <div class="toggle-row">
-                  <div><div class="toggle-title">Timed Auto-Comments</div></div>
-                  <label class="switch"><input id="mod-ac-on" type="checkbox" /><span class="slider"></span></label>
-                </div>
-                <div class="field" style="margin-top:10px;">
-                  <label for="mod-ac-min">Interval (Minutes)</label>
-                  <input id="mod-ac-min" type="number" min="1" value="5" />
-                </div>
-                <div class="field">
-                  <label for="mod-ac-list">Auto-Comments (one per line)</label>
-                  <textarea id="mod-ac-list"></textarea>
-                </div>
-                <div class="field">
-                  <label for="mod-cmds">Custom !Commands (format: !cmd = reply)</label>
-                  <textarea id="mod-cmds"></textarea>
-                </div>
-                <div class="field">
-                  <label for="kick-bid">This Creator's Kick Broadcaster User ID</label>
-                  <input id="kick-bid" type="text" placeholder="Numeric Kick Broadcaster ID" />
-                </div>
-                <div class="btn-row">
-                  <button class="btn btn-primary" onclick="saveModConfig()">Save Server Mod &amp; Commands</button>
-                  <button class="btn btn-success btn-sm" onclick="startKickOAuth()">Connect Kick Mod (This Server)</button>
-                </div>
-              </div>
-
-              <div class="stack">
-                <div class="card">
-                  <div class="card-header">
-                    <div>
-                      <div class="card-title">Instant Live Chat Sender</div>
-                      <div class="card-desc">Posts directly to <span class="active-guild-label">this server's</span> stream chat.</div>
-                    </div>
-                  </div>
-                  <div class="field">
-                    <label for="chat-target">Platform</label>
-                    <select id="chat-target">
-                      <option value="both">YouTube &amp; Kick</option>
-                      <option value="youtube">YouTube Only</option>
-                      <option value="kick">Kick Only</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="chat-msg">Message</label>
-                    <input id="chat-msg" type="text" placeholder="Type announcement..." />
-                  </div>
-                  <div class="btn-row">
-                    <button class="btn btn-primary" onclick="sendInstantChat()">Send Now</button>
-                  </div>
-                </div>
-
-                <div class="card">
-                  <div class="card-header">
-                    <div>
-                      <div class="card-title">Shared OAuth Apps (All Servers)</div>
-                      <div class="card-desc">Connect your Google Moderator account once — it works across every YouTube channel you moderate.</div>
-                    </div>
-                  </div>
-                  <div class="row-2">
-                    <div class="field">
-                      <label>YouTube Client ID</label>
-                      <input id="yt-cid" type="text" placeholder="Google OAuth Client ID" />
-                    </div>
-                    <div class="field">
-                      <label>YouTube Client Secret</label>
-                      <input id="yt-csec" type="password" placeholder="Keep saved if blank" />
-                    </div>
-                  </div>
-                  <div class="row-2">
-                    <div class="field">
-                      <label>Kick App Client ID</label>
-                      <input id="kick-cid" type="text" placeholder="Kick Client ID" />
-                    </div>
-                    <div class="field">
-                      <label>Kick App Client Secret</label>
-                      <input id="kick-csec" type="password" placeholder="Keep saved if blank" />
-                    </div>
-                  </div>
-                  <div class="btn-row">
-                    <button class="btn btn-secondary btn-sm" onclick="saveSharedOAuth()">Save Shared OAuth</button>
-                    <button class="btn btn-primary btn-sm" onclick="startYouTubeOAuth()">Connect YouTube Mod</button>
-                  </div>
-                  <div id="oauth-status-line" style="margin-top:10px;font-size:12px;color:var(--text-secondary);"></div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- TAB 6: EARNINGS & BACKUP -->
-          <section id="tab-earnings" class="tab-panel">
-            <div class="stack">
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">Stream Ledger — <span class="active-guild-label">Server</span></div>
-                    <div class="card-desc">Per-server Super Chat totals and downloadable CSV history.</div>
-                  </div>
-                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                    <button class="btn btn-secondary btn-sm" onclick="downloadCsv('current')">Current CSV</button>
-                    <button class="btn btn-primary btn-sm" onclick="endStreamSession()">End &amp; Save Stream</button>
-                  </div>
-                </div>
-                <div class="table-wrap">
-                  <table>
-                    <thead>
-                      <tr><th>Date</th><th>Super Chats</th><th>Members</th><th>Kick Subs</th><th>Alerts</th><th>Export</th></tr>
-                    </thead>
-                    <tbody id="history-tbody"></tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">All-Servers Backup &amp; Account</div>
-                    <div class="card-desc">Export or restore all server profiles in 1 click (or paste into Render's SERVERS_CONFIG_JSON env var).</div>
-                  </div>
-                </div>
-                <div class="btn-row" style="margin-top:0;">
-                  <button class="btn btn-secondary" onclick="exportConfig()">Export All Servers (.json)</button>
-                  <label class="btn btn-secondary" style="margin:0;cursor:pointer;">
-                    Import Config (.json)
-                    <input type="file" accept=".json" style="display:none;" onchange="importConfig(event)" />
-                  </label>
-                  <button class="btn btn-danger" onclick="signOut()">Sign Out</button>
-                </div>
-              </div>
-            </div>
-          </section>
-        </div>
-      </main>
-    </div>
-
-    <nav class="mobile-nav">
-      <button class="m-nav-btn active" data-tab="overview">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
-        Home
-      </button>
-      <button class="m-nav-btn" data-tab="servers">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/></svg>
-        Servers
-      </button>
-      <button class="m-nav-btn" data-tab="platforms">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
-        Live
-      </button>
-      <button class="m-nav-btn" data-tab="audio">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
-        Audio
-      </button>
-      <button class="m-nav-btn" data-tab="mod">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-        Mod
-      </button>
-      <button class="m-nav-btn" data-tab="earnings">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-        CSV
-      </button>
+    <nav>
+      <button class="active" onclick="openTab('home', this)">Live Board</button>
+      <button onclick="openTab('setup', this)">Easy Setup</button>
+      <button onclick="openTab('audio', this)">Voice &amp; SFX</button>
+      <button onclick="openTab('mod', this)">!Commands &amp; Mod</button>
+      <button onclick="openTab('earnings', this)">Earnings &amp; Backup</button>
     </nav>
+
+    <main>
+      <div id="no-server-empty" class="card" style="display:none;text-align:center;">
+        <h3>No Discord Servers Connected</h3>
+        <p class="muted">Tap below to invite the bot to one or more Discord servers.</p>
+        <button onclick="openInviteModal()">+ Add Bot to Server</button>
+      </div>
+
+      <div id="workspace-panels">
+        <!-- TAB 1: LIVE BOARD -->
+        <section id="tab-home" class="tab active">
+          <div class="card">
+            <h3>All Registered Creators (Simultaneous Live Status)</h3>
+            <p class="muted" style="margin:0 0 10px;">Tap any server to manage it. Multiple creators can be LIVE at the same time in their own VCs.</p>
+            <div id="creator-board" class="row"></div>
+          </div>
+
+          <div class="card">
+            <h3 id="quick-title">Quick Controls</h3>
+            <div class="flex">
+              <button class="success" onclick="guildAction('/join', {}, 'Joined Voice Channel')">Join VC</button>
+              <button class="secondary" onclick="guildAction('/leave', {}, 'Left Voice Channel')">Leave VC</button>
+              <button onclick="guildAction('/audio/test', {}, 'Test alert queued')">Test Alert</button>
+              <button class="secondary" onclick="guildAction('/audio/skip', {}, 'Skipped')">Skip</button>
+              <button class="secondary" onclick="guildAction('/audio/clear', {}, 'Cleared queue')">Clear</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Live Activity Feed</h3>
+            <div id="activity-feed" class="muted">No activity yet.</div>
+          </div>
+        </section>
+
+        <!-- TAB 2: EASY 3-STEP SETUP -->
+        <section id="tab-setup" class="tab">
+          <div class="card">
+            <h3>1. Discord Voice &amp; Alert Channels (This Server)</h3>
+            <div class="row">
+              <div><label>Voice Channel (Bot auto-joins when live)</label><select id="sel-vc"></select></div>
+              <div><label>Text Channel (Alerts &amp; CSV summary)</label><select id="sel-tc"></select></div>
+            </div>
+            <div class="flex">
+              <label class="toggle"><input type="checkbox" id="chk-auto-join" /> Auto-Join VC when Live</label>
+              <label class="toggle"><input type="checkbox" id="chk-auto-leave" /> Auto-Leave on Stream End</label>
+              <label class="toggle"><input type="checkbox" id="chk-auto-csv" /> Auto-Post CSV</label>
+            </div>
+            <button style="margin-top:12px;" onclick="saveDiscordRouting()">Save Channels</button>
+          </div>
+
+          <div class="card">
+            <div class="flex" style="justify-content:space-between;">
+              <h3>2. YouTube Channel (Auto-Detects Live — 0 Quota!)</h3>
+              <span class="pill" id="yt-pill">Offline</span>
+            </div>
+            <p class="muted" id="yt-status-msg" style="margin:0 0 8px;">Just paste the YouTube @handle or channel link—no Video ID needed!</p>
+            <div class="flex">
+              <input id="quick-yt-input" style="flex:1;min-width:200px;" placeholder="e.g. @vishnurajputgaming or https://youtube.com/@siscallingff" />
+              <button class="success" onclick="quickConnectYoutube()">Auto-Detect &amp; Watch</button>
+            </div>
+
+            <details>
+              <summary>Advanced YouTube Options (Manual Video ID, Per-Server API Key / OAuth)</summary>
+              <label class="toggle"><input type="checkbox" id="yt-enabled" /> Keep YouTube Auto-Watch Enabled</label>
+              <div class="row">
+                <div><label>Resolved Channel ID</label><input id="yt-channel-id" placeholder="UC..." /></div>
+                <div><label>Manual Live Video ID / URL (leave blank for auto)</label><input id="yt-video-id" placeholder="Auto-detected when live" /></div>
+              </div>
+              <div class="row">
+                <div><label>Per-Server YouTube API Key (optional)</label><input id="yt-api-key" type="password" placeholder="Leave blank for shared key" /></div>
+                <div><label>Per-Server YouTube OAuth Client ID (optional)</label><input id="yt-client-id" placeholder="Optional separate OAuth client" /></div>
+              </div>
+              <label>Per-Server YouTube OAuth Client Secret</label>
+              <input id="yt-client-secret" type="password" placeholder="Keep saved if blank" />
+              <div class="flex" style="margin-top:10px;">
+                <button class="secondary" onclick="saveYoutubeAdvanced()">Save Advanced YouTube</button>
+                <button class="success" onclick="startYouTubeOAuth(true)">Connect YouTube Mod (This Server)</button>
+              </div>
+            </details>
+          </div>
+
+          <div class="card">
+            <div class="flex" style="justify-content:space-between;">
+              <h3>3. Kick Channel (Optional — 1-Click Auto-Setup)</h3>
+              <span class="pill" id="kick-pill">Off</span>
+            </div>
+            <p class="muted" id="kick-status-msg" style="margin:0 0 8px;">Just type the Kick username—Chatroom ID is fetched automatically.</p>
+            <div class="flex">
+              <input id="quick-kick-input" style="flex:1;min-width:200px;" placeholder="e.g. vishnurajputgaming" />
+              <button class="success" onclick="quickConnectKick()">Auto-Detect &amp; Connect</button>
+            </div>
+            <details>
+              <summary>Advanced Kick Options (Manual Chatroom ID / OAuth)</summary>
+              <label class="toggle"><input type="checkbox" id="kick-enabled" /> Keep Kick Enabled</label>
+              <div class="row">
+                <div><label>Kick Channel Slug</label><input id="kick-slug" /></div>
+                <div><label>Kick Chatroom ID</label><input id="kick-chatroom" /></div>
+              </div>
+              <div class="flex" style="margin-top:10px;">
+                <button class="secondary" onclick="saveKickAdvanced()">Save Kick</button>
+                <button class="success" onclick="startKickOAuth()">Connect Kick Mod</button>
+              </div>
+            </details>
+          </div>
+        </section>
+
+        <!-- TAB 3: VOICE & SFX -->
+        <section id="tab-audio" class="tab">
+          <div class="card">
+            <h3>SFX &amp; TTS Voice (This Server)</h3>
+            <div class="row">
+              <div>
+                <label>Intro Sound</label>
+                <select id="sfx-preset">
+                  <option value="royal_fanfare">Royal Fanfare (Built-in)</option>
+                  <option value="cash_register">Cash Register (Built-in)</option>
+                  <option value="arcade_coin">Arcade Coin (Built-in)</option>
+                  <option value="scifi_chime">Sci-Fi Chime (Built-in)</option>
+                  <option value="custom">Custom Audio URL</option>
+                  <option value="none">No Intro Sound</option>
+                </select>
+              </div>
+              <div>
+                <label>Voice Accent</label>
+                <select id="tts-lang">
+                  <option value="en-IN">English (India)</option>
+                  <option value="hi">Hindi (India)</option>
+                  <option value="en-US">English (US)</option>
+                  <option value="en-GB">English (UK)</option>
+                </select>
+              </div>
+            </div>
+            <label>Custom SFX URL (only if Custom selected)</label>
+            <input id="custom-sfx-url" placeholder="https://.../alert.mp3" />
+            <div class="row">
+              <div><label>Min Super Chat Amount</label><input id="min-sc" type="number" value="0" /></div>
+              <div><label>Volume (0.1 - 2.0)</label><input id="tts-vol" type="number" step="0.1" value="0.9" /></div>
+              <div><label>Speed (0.5 - 1.5)</label><input id="tts-speed" type="number" step="0.1" value="1.0" /></div>
+            </div>
+            <label>Spoken Prefix</label>
+            <input id="alert-prefix" value="{author} sent {amount}." />
+            <label class="toggle"><input type="checkbox" id="tts-enabled" /> Read Alerts with TTS</label>
+            <label class="toggle"><input type="checkbox" id="read-memberships" /> Read YouTube Memberships</label>
+            <label class="toggle"><input type="checkbox" id="read-kick" /> Read Kick Alerts</label>
+            <button style="margin-top:12px;" onclick="saveAudio()">Save Voice &amp; SFX</button>
+          </div>
+        </section>
+
+        <!-- TAB 4: !COMMANDS & MOD -->
+        <section id="tab-mod" class="tab">
+          <div class="card">
+            <div class="flex" style="justify-content:space-between;">
+              <div>
+                <h3>Custom Chat Commands (This Server)</h3>
+                <p class="muted" style="margin:0;">Add commands like <code>!op</code>, <code>!discord</code>, or <code>!uid</code>—the bot replies automatically in live chat.</p>
+              </div>
+              <button class="success" onclick="addCommandRow()">+ Add Command</button>
+            </div>
+
+            <div class="table-wrap">
+              <table class="cmd-table">
+                <thead>
+                  <tr>
+                    <th style="width:48px;text-align:center;">Sr.</th>
+                    <th style="width:170px;">Command Name</th>
+                    <th style="width:140px;">Executor (e.g. !op)</th>
+                    <th>Reply</th>
+                    <th style="width:88px;text-align:center;">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="cmd-table-body"></tbody>
+              </table>
+            </div>
+
+            <div class="flex" style="margin-top:12px;">
+              <button onclick="saveMod()">Save Commands &amp; Mod</button>
+              <button class="secondary" onclick="addCommandRow()">+ Add Another Command</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Auto-Mod &amp; Timed Auto-Comments (This Server)</h3>
+            <label class="toggle"><input type="checkbox" id="mod-enabled" /> Enable Spam Auto-Mod</label>
+            <div class="flex">
+              <label class="toggle"><input type="checkbox" id="mod-links" /> Block Links</label>
+              <label class="toggle"><input type="checkbox" id="mod-caps" /> Block Caps</label>
+              <label class="toggle"><input type="checkbox" id="mod-spam" /> Block Spam</label>
+            </div>
+            <label>Banned Words (comma-separated)</label>
+            <input id="mod-banned" placeholder="word1, word2" />
+            <label class="toggle"><input type="checkbox" id="mod-autocomment" /> Enable Timed Auto-Comments</label>
+            <div class="row">
+              <div><label>Interval (minutes)</label><input id="mod-interval" type="number" value="5" min="1" /></div>
+              <div><label>Kick Broadcaster User ID (auto-filled)</label><input id="mod-kick-uid" /></div>
+            </div>
+            <label>Auto-Comment Messages (one per line)</label>
+            <textarea id="mod-autocomments" rows="3" placeholder="Like &amp; Subscribe!"></textarea>
+            <button style="margin-top:12px;" onclick="saveMod()">Save Commands &amp; Mod</button>
+          </div>
+
+          <div class="card">
+            <h3>Test Live Chat Reply</h3>
+            <div class="flex">
+              <select id="chat-target" style="width:auto;">
+                <option value="youtube">YouTube</option>
+                <option value="kick">Kick</option>
+                <option value="both">Both</option>
+              </select>
+              <input id="chat-msg" style="flex:1;min-width:160px;" placeholder="Type test message..." />
+              <button onclick="sendLiveChat()">Send</button>
+            </div>
+          </div>
+
+          <details>
+            <summary>Shared OAuth Credentials (Used by all servers unless overridden)</summary>
+            <div class="row">
+              <div><label>Shared YouTube Client ID</label><input id="shared-yt-id" /></div>
+              <div><label>Shared YouTube Client Secret</label><input id="shared-yt-sec" type="password" placeholder="Keep saved if blank" /></div>
+            </div>
+            <div class="row">
+              <div><label>Shared Kick Client ID</label><input id="shared-kick-id" /></div>
+              <div><label>Shared Kick Client Secret</label><input id="shared-kick-sec" type="password" placeholder="Keep saved if blank" /></div>
+            </div>
+            <div class="flex" style="margin-top:10px;">
+              <button class="secondary" onclick="saveSharedOAuth()">Save Shared OAuth</button>
+              <button class="success" onclick="startYouTubeOAuth(false)">Connect Shared YouTube Mod</button>
+            </div>
+          </details>
+        </section>
+
+        <!-- TAB 5: EARNINGS & BACKUP -->
+        <section id="tab-earnings" class="tab">
+          <div class="card">
+            <h3>Stream Earnings Ledger</h3>
+            <div class="flex" style="margin-bottom:10px;">
+              <button class="secondary" onclick="downloadCsv('current')">Current CSV</button>
+              <button onclick="guildAction('/session/end', {}, 'Session saved')">End &amp; Save Stream</button>
+            </div>
+            <div id="history-list" class="muted">No saved sessions yet.</div>
+          </div>
+          <div class="card">
+            <h3>Backup &amp; Account</h3>
+            <div class="flex">
+              <button class="secondary" onclick="exportConfig()">Export JSON</button>
+              <button class="secondary" onclick="document.getElementById('import-file').click()">Import JSON</button>
+              <input id="import-file" type="file" accept=".json" style="display:none;" onchange="importConfig(event)" />
+              <button class="danger" onclick="signOut(true)">Sign Out</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
   </div>
 
-  <!-- ADD TO SERVER MODAL -->
-  <div id="add-server-modal" class="modal-backdrop" onclick="if(event.target===this) closeAddServerModal()">
+  <div id="invite-modal" class="modal-bg" onclick="if(event.target===this)this.classList.remove('show')">
     <div class="modal">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
-        <div>
-          <h3 style="font-size:17px;font-weight:700;">Add Bot to Discord Server</h3>
-          <p style="font-size:12.5px;color:var(--text-secondary);margin-top:2px;">Each added server gets its own independent YouTube &amp; Kick setup.</p>
-        </div>
-        <button class="btn btn-secondary btn-sm" onclick="closeAddServerModal()">Close</button>
-      </div>
-
-      <div class="bot-mini-card" style="margin-bottom:16px;">
-        <div id="modal-bot-avatar" class="bot-avatar">D</div>
-        <div style="min-width:0;flex:1;">
-          <div id="modal-bot-tag" style="font-size:14px;font-weight:600;">Dhayre Alert TTS</div>
-          <div id="modal-bot-stats" style="font-size:12px;color:var(--text-secondary);">Active in 0 servers</div>
-        </div>
-      </div>
-
-      <div id="perm-rec" class="perm-option active" onclick="selectPermMode('recommended')">
-        <div>
-          <div style="font-size:13.5px;font-weight:600;">Recommended (Voice + Alerts + CSV)</div>
-          <div style="font-size:12px;color:var(--text-secondary);">Connect, Speak, Send Messages, Embed Links, Attach CSV Files.</div>
-        </div>
-      </div>
-      <div id="perm-adm" class="perm-option" onclick="selectPermMode('admin')">
-        <div>
-          <div style="font-size:13.5px;font-weight:600;">Administrator (Full Access)</div>
-          <div style="font-size:12px;color:var(--text-secondary);">Use if your server has restricted private voice channels.</div>
-        </div>
-      </div>
-
-      <div class="field" style="margin-top:12px;">
-        <label>Direct Invite URL</label>
-        <input id="modal-invite-url" type="text" readonly class="mono" style="font-size:12px;" />
-      </div>
-
-      <div class="btn-row" style="justify-content:space-between;">
-        <button class="btn btn-secondary" onclick="copyInviteLink()">Copy Invite Link</button>
-        <a id="modal-invite-btn" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-discord">Open Discord Invite ↗</a>
+      <h3 style="margin-top:0;">Add Bot to Another Discord Server</h3>
+      <p class="muted">Each server runs independently and auto-detects its own YouTube/Kick creator going live simultaneously.</p>
+      <div class="flex" style="margin-top:14px;">
+        <a id="inv-rec" target="_blank" rel="noopener"><button class="success">Invite (Recommended)</button></a>
+        <a id="inv-adm" target="_blank" rel="noopener"><button class="secondary">Invite (Admin)</button></a>
+        <button class="secondary" onclick="document.getElementById('invite-modal').classList.remove('show')">Close</button>
       </div>
     </div>
   </div>
 
-  <div id="toast-container"></div>
+  <div id="toast"></div>
 
   <script>
     const TOKEN_KEY = 'dhayre_tts_multi_token_v3';
     const GUILD_KEY = 'dhayre_tts_active_guild_v3';
     let authToken = localStorage.getItem(TOKEN_KEY) || '';
     let activeGuildId = localStorage.getItem(GUILD_KEY) || '';
-    let state = null;
-    let sseSource = null;
-    let permMode = 'recommended';
-    let hydratedGuildId = null;
+    let lastState = null;
+    let sse = null;
+    let draftCommands = [];
 
-    function showToast(msg, type = 'info') {
-      const wrap = document.getElementById('toast-container');
-      const el = document.createElement('div');
-      el.className = `toast ${type}`;
-      el.textContent = msg;
-      wrap.appendChild(el);
-      setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity 0.2s'; setTimeout(() => el.remove(), 220); }, 3400);
-    }
-
-    async function apiFetch(url, options = {}) {
-      const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
-      if (authToken) headers['X-Auth-Token'] = authToken;
-      const res = await fetch(url, { ...options, headers });
-      if (res.status === 401) { signOut(false); throw new Error('Session expired. Please sign in again.'); }
-      const json = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
-      if (!res.ok || !json.ok) throw new Error(json.error || `Request failed (${res.status})`);
-      return json;
-    }
-
-    async function guildAction(subPath, body, successMsg) {
-      if (!activeGuildId) return showToast('Select a Discord server first', 'error');
-      try {
-        const res = await apiFetch(`/api/servers/${encodeURIComponent(activeGuildId)}${subPath}`, {
-          method: 'POST',
-          body: JSON.stringify(body || {}),
-        });
-        if (res.data) applyState(res.data, false);
-        showToast(successMsg || 'Saved', 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-    }
-
-    document.getElementById('login-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const btn = document.getElementById('login-btn');
-      const errEl = document.getElementById('login-error');
-      errEl.style.display = 'none';
-      btn.disabled = true; btn.textContent = 'Signing in...';
-      try {
-        const res = await fetch('/api/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ password: document.getElementById('login-password').value }),
-        });
-        const json = await res.json();
-        if (!res.ok || !json.ok) throw new Error(json.error || 'Invalid password');
-        authToken = json.token;
-        localStorage.setItem(TOKEN_KEY, authToken);
-        enterApp();
-      } catch (err) {
-        errEl.textContent = err.message; errEl.style.display = 'block';
-      } finally {
-        btn.disabled = false; btn.textContent = 'Sign In';
-      }
-    });
-
-    function signOut(toast = true) {
-      if (sseSource) { try { sseSource.close(); } catch (_) {} sseSource = null; }
-      authToken = ''; hydratedGuildId = null;
-      localStorage.removeItem(TOKEN_KEY);
-      document.getElementById('app-shell').style.display = 'none';
-      document.getElementById('login-screen').style.display = 'flex';
-      if (toast) showToast('Signed out', 'info');
-    }
-
-    async function enterApp() {
-      document.getElementById('login-screen').style.display = 'none';
-      document.getElementById('app-shell').style.display = 'block';
-      await refreshStatus(false, true);
-      connectSSE();
-    }
-
-    function connectSSE() {
-      if (sseSource) { try { sseSource.close(); } catch (_) {} }
-      const banner = document.getElementById('conn-banner');
-      sseSource = new EventSource(`/api/events?token=${encodeURIComponent(authToken)}`);
-      sseSource.addEventListener('status', (ev) => {
-        banner.classList.remove('show');
-        try { applyState(JSON.parse(ev.data), false); } catch (_) {}
-      });
-      sseSource.onerror = () => banner.classList.add('show');
-    }
-
-    async function refreshStatus(showNotice = false, forceHydrate = false) {
-      try {
-        const res = await apiFetch('/api/status');
-        document.getElementById('conn-banner').classList.remove('show');
-        applyState(res.data, forceHydrate);
-        if (showNotice) showToast('Synced all servers', 'success');
-      } catch (err) {
-        document.getElementById('conn-banner').classList.add('show');
-        if (showNotice) showToast(err.message, 'error');
-      }
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.style.display = 'block';
+      clearTimeout(t._tm);
+      t._tm = setTimeout(() => { t.style.display = 'none'; }, 3600);
     }
 
     function escapeHtml(s) {
-      return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     }
 
-    function renderAvatar(el, url, name) {
-      if (url) el.innerHTML = `<img src="${escapeHtml(url)}" alt="" style="width:100%;height:100%;border-radius:inherit;object-fit:cover;" />`;
-      else el.textContent = (name || 'D').charAt(0).toUpperCase();
+    function openTab(id, btn) {
+      document.querySelectorAll('.tab').forEach((el) => el.classList.remove('active'));
+      document.querySelectorAll('nav button').forEach((el) => el.classList.remove('active'));
+      document.getElementById('tab-' + id).classList.add('active');
+      if (btn) btn.classList.add('active');
     }
 
-    function setDot(id, status) {
-      const el = document.getElementById(id);
-      if (el) el.className = 'dot ' + (status || '');
+    function openInviteModal() {
+      if (lastState?.bot) {
+        document.getElementById('inv-rec').href = lastState.bot.inviteUrl || '#';
+        document.getElementById('inv-adm').href = lastState.bot.adminInviteUrl || '#';
+      }
+      document.getElementById('invite-modal').classList.add('show');
     }
 
-    function getActiveGuild() {
-      if (!state || !state.guilds || state.guilds.length === 0) return null;
-      return state.guilds.find((g) => g.id === activeGuildId) || state.guilds[0];
+    // ---- Custom Commands Table (Sr. No., Command Name, Executor !op, Reply, Remove) ----
+    function renderCommandsTable() {
+      const tbody = document.getElementById('cmd-table-body');
+      if (!draftCommands.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center;padding:16px;">No commands yet. Tap <strong>+ Add Command</strong> to create one.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = draftCommands.map((cmd, idx) => `
+        <tr>
+          <td class="sr">${idx + 1}</td>
+          <td><input value="${escapeHtml(cmd.name || '')}" placeholder="e.g. OP Shoutout" oninput="updateCommandField(${idx}, 'name', this.value)" /></td>
+          <td><input value="${escapeHtml(cmd.trigger || '')}" placeholder="e.g. !op" oninput="updateCommandField(${idx}, 'trigger', this.value)" /></td>
+          <td><input value="${escapeHtml(cmd.reply || '')}" placeholder="Reply message..." oninput="updateCommandField(${idx}, 'reply', this.value)" /></td>
+          <td class="act"><button class="danger sm" onclick="removeCommandRow(${idx})">Remove</button></td>
+        </tr>
+      `).join('');
     }
 
-    function switchActiveGuild(guildId) {
-      activeGuildId = guildId;
-      localStorage.setItem(GUILD_KEY, guildId);
-      hydratedGuildId = null;
-      if (state) applyState(state, true);
-      const g = getActiveGuild();
-      if (g) showToast(`Switched workspace to ${g.name}`, 'info');
+    function updateCommandField(idx, field, val) {
+      if (draftCommands[idx]) draftCommands[idx][field] = val;
+    }
+
+    function addCommandRow() {
+      draftCommands.push({ name: '', trigger: '!', reply: '' });
+      renderCommandsTable();
+    }
+
+    function removeCommandRow(idx) {
+      draftCommands.splice(idx, 1);
+      renderCommandsTable();
+    }
+
+    async function apiFetch(url, opts = {}) {
+      const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+      if (authToken) headers['X-Auth-Token'] = authToken;
+      const res = await fetch(url, { ...opts, headers });
+      if (res.status === 401) { signOut(false); throw new Error('Session expired'); }
+      const json = await res.json();
+      if (!res.ok || json.ok === false) throw new Error(json.error || 'Request failed');
+      return json;
+    }
+
+    async function login() {
+      const password = document.getElementById('login-pass').value;
+      try {
+        const res = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
+        const json = await res.json();
+        if (!json.ok) return showToast(json.error || 'Invalid password');
+        authToken = json.token;
+        localStorage.setItem(TOKEN_KEY, authToken);
+        bootApp();
+      } catch (err) { showToast(err.message); }
+    }
+
+    function signOut(clear) {
+      if (sse) { try { sse.close(); } catch (_) {} sse = null; }
+      if (clear) localStorage.removeItem(TOKEN_KEY);
+      authToken = '';
+      document.getElementById('app').style.display = 'none';
+      document.getElementById('login-screen').style.display = 'flex';
+    }
+
+    async function bootApp() {
+      document.getElementById('login-screen').style.display = 'none';
+      document.getElementById('app').style.display = 'block';
+      await refreshStatus(true);
+      if (sse) try { sse.close(); } catch (_) {}
+      sse = new EventSource('/api/events?token=' + encodeURIComponent(authToken));
+      sse.addEventListener('status', (ev) => { try { applyState(JSON.parse(ev.data), false); } catch (_) {} });
+    }
+
+    async function refreshStatus(forceHydrate) {
+      try { const res = await apiFetch('/api/status'); applyState(res.data, forceHydrate); }
+      catch (err) { showToast(err.message); }
+    }
+
+    function switchGuild(id) {
+      activeGuildId = id;
+      localStorage.setItem(GUILD_KEY, id);
+      if (lastState) applyState(lastState, true);
     }
 
     function applyState(data, forceHydrate) {
-      state = data;
-      const { bot, guilds, shared } = data;
-
-      document.getElementById('sidebar-bot-name').textContent = bot.username || 'Dhayre Alert TTS';
-      document.getElementById('sidebar-bot-meta').textContent = `${bot.guildCount} server${bot.guildCount === 1 ? '' : 's'} • ${bot.ping != null ? bot.ping + 'ms' : '--ms'}`;
-      renderAvatar(document.getElementById('sidebar-avatar'), bot.avatarUrl, bot.username);
-      setDot('dot-discord', bot.ready ? 'online' : 'connecting');
+      lastState = data;
+      const bot = data.bot || {};
+      const guilds = Array.isArray(data.guilds) ? data.guilds : [];
+      document.getElementById('bot-title').textContent = bot.username || 'Dhayre Alert Studio';
+      document.getElementById('pill-persist').textContent = bot.persistenceMode || 'Local';
 
       const sw = document.getElementById('global-server-select');
       if (guilds.length === 0) {
-        sw.innerHTML = '<option value="">No Servers Connected</option>';
+        sw.innerHTML = '<option value="">No Servers</option>';
         document.getElementById('no-server-empty').style.display = 'block';
         document.getElementById('workspace-panels').style.display = 'none';
-        updateModalInviteUI();
         return;
       }
-
       document.getElementById('no-server-empty').style.display = 'none';
       document.getElementById('workspace-panels').style.display = 'block';
 
-      if (!activeGuildId || !guilds.some((g) => g.id === activeGuildId)) {
+      if (!guilds.some((g) => g.id === activeGuildId)) {
         activeGuildId = guilds[0].id;
         localStorage.setItem(GUILD_KEY, activeGuildId);
       }
 
       sw.innerHTML = guilds.map((g) => {
-        const liveTag = g.platforms.youtube.status === 'live' ? ' 🔴 LIVE' : (g.voice.connected ? ' 🔊 VC' : '');
-        return `<option value="${g.id}">${escapeHtml(g.name)}${liveTag}</option>`;
+        const tag = g.platforms?.youtube?.status === 'live' ? ' [LIVE]' : (g.voice?.connected ? ' [VC]' : '');
+        return `<option value="${g.id}" ${g.id === activeGuildId ? 'selected' : ''}>${escapeHtml(g.name)}${tag}</option>`;
       }).join('');
-      sw.value = activeGuildId;
 
-      const g = getActiveGuild();
-      document.querySelectorAll('.active-guild-label').forEach((el) => { el.textContent = g.name; });
-
-      setDot('dot-yt', g.platforms.youtube.status);
-      setDot('dot-kick', g.platforms.kick.status);
-      setDot('dot-se', g.platforms.streamelements.status);
-
-      document.getElementById('kpi-vc').textContent = g.voice.connected ? 'Connected' : 'Standby';
-      document.getElementById('kpi-vc').style.color = g.voice.connected ? 'var(--success)' : 'var(--text-primary)';
-      document.getElementById('kpi-vc-sub').textContent = g.voice.channelName ? `#${g.voice.channelName}` : 'No VC selected';
-
-      const curStr = Object.entries(g.session.currencyTotals || {}).map(([c, v]) => `${c} ${Number(v).toFixed(0)}`).join(' • ') || '₹0';
-      document.getElementById('kpi-sc').textContent = g.session.superchatCount || 0;
-      document.getElementById('kpi-sc-sub').textContent = `${curStr} total`;
-
-      document.getElementById('kpi-subs').textContent = (g.session.membershipCount || 0) + (g.session.kickSubCount || 0);
-      document.getElementById('kpi-subs-sub').textContent = `${g.session.membershipCount || 0} YT • ${g.session.kickSubCount || 0} Kick`;
-
-      document.getElementById('kpi-queue').textContent = g.voice.queueLength || 0;
-      document.getElementById('kpi-queue-sub').textContent = g.voice.speaking ? 'Speaking alert now' : 'Idle';
-
-      document.getElementById('yt-status-msg').textContent = g.platforms.youtube.message || 'Offline';
-      document.getElementById('kick-status-msg').textContent = g.platforms.kick.message || 'Offline';
-      document.getElementById('se-status-msg').textContent = g.platforms.streamelements.message || 'Disabled';
-
-      const feedEl = document.getElementById('activity-feed');
-      feedEl.innerHTML = (!g.activity || g.activity.length === 0)
-        ? '<div style="color:var(--text-muted);font-size:13px;">No recent activity on this server yet.</div>'
-        : g.activity.map((a) => {
-            const time = new Date(a.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            return `<div class="feed-item">
-              <span class="feed-badge badge-${a.type || 'system'}">${escapeHtml(a.type)}</span>
-              <div style="flex:1;min-width:0;">
-                <div style="font-weight:600;">${escapeHtml(a.title)}</div>
-                ${a.detail ? `<div style="color:var(--text-secondary);font-size:12px;word-break:break-word;">${escapeHtml(a.detail)}</div>` : ''}
-              </div>
-              <span style="font-size:11px;color:var(--text-muted);white-space:nowrap;">${time}</span>
-            </div>`;
-          }).join('');
-
-      document.getElementById('server-count').textContent = guilds.length;
-      document.getElementById('server-grid').innerHTML = guilds.map((srv) => {
-        const isSel = srv.id === activeGuildId;
-        const iconHtml = srv.iconUrl
-          ? `<img src="${escapeHtml(srv.iconUrl)}" class="server-icon" alt="" />`
-          : `<div class="server-icon">${escapeHtml(srv.name.charAt(0).toUpperCase())}</div>`;
-        return `<div class="server-card ${isSel ? 'selected' : ''}">
-          <div class="server-head">
-            ${iconHtml}
-            <div style="min-width:0;flex:1;">
-              <div style="font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(srv.name)}</div>
-              <div style="font-size:12px;color:var(--text-secondary);">${srv.memberCount} members • ${srv.voice.connected ? 'In VC' : 'Standby'}</div>
+      document.getElementById('creator-board').innerHTML = guilds.map((g) => {
+        const ytLive = g.platforms?.youtube?.status === 'live';
+        const kickLive = g.platforms?.kick?.status === 'live';
+        return `
+          <div class="creator-card ${g.id === activeGuildId ? 'selected' : ''}" onclick="switchGuild('${g.id}')">
+            <div class="flex" style="justify-content:space-between;">
+              <strong>${escapeHtml(g.name)}</strong>
+              <span class="pill ${ytLive ? 'live' : ''}">${ytLive ? 'YT LIVE' : 'Auto-Watching'}</span>
             </div>
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <span class="pill"><span class="dot ${srv.platforms.youtube.status}"></span> YT</span>
-            <span class="pill"><span class="dot ${srv.platforms.kick.status}"></span> Kick</span>
-          </div>
-          <div style="display:flex;gap:8px;">
-            <button class="btn ${isSel ? 'btn-primary' : 'btn-secondary'} btn-sm" style="flex:1;" onclick="switchActiveGuild('${srv.id}')">${isSel ? 'Editing Now' : 'Manage Server'}</button>
-            <button class="btn btn-danger btn-sm" onclick="leaveServer('${srv.id}', '${escapeHtml(srv.name).replace(/'/g, "\\'")}')">Leave</button>
-          </div>
-        </div>`;
+            <div class="muted" style="margin-top:6px;">
+              VC: ${g.voice?.connected ? escapeHtml(g.voice.channelName || 'Connected') : 'Standby'} •
+              Kick: ${kickLive ? 'Connected' : 'Off'} •
+              SC: ${g.session?.superchatCount || 0}
+            </div>
+          </div>`;
       }).join('');
 
-      const tbody = document.getElementById('history-tbody');
-      tbody.innerHTML = (!g.history || g.history.length === 0)
-        ? '<tr><td colspan="6" style="color:var(--text-muted);">No saved streams for this server yet.</td></tr>'
-        : g.history.map((h) => {
-            const dt = h.endedAt ? new Date(h.endedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
-            const tot = Object.entries(h.currencyTotals || {}).map(([c, v]) => `${c} ${Number(v).toFixed(0)}`).join(', ') || '0';
-            return `<tr><td>${dt}</td><td>${h.superchatCount || 0} (${escapeHtml(tot)})</td><td>${h.membershipCount || 0}</td><td>${h.kickSubCount || 0}</td><td>${h.alertCount || 0}</td><td><button class="btn btn-secondary btn-sm" onclick="downloadCsv('${h.id}')">CSV</button></td></tr>`;
-          }).join('');
+      const g = guilds.find((x) => x.id === activeGuildId) || guilds[0];
+      document.getElementById('quick-title').textContent = `Quick Controls — ${g.name}`;
 
-      document.getElementById('oauth-status-line').textContent =
-        `Shared YouTube Mod: ${shared.youtubeModConnected ? 'Connected' : 'Not Connected'} • This Server Kick Mod: ${g.config.mod.kickConnected ? 'Connected' : 'Not Connected'}`;
+      const ytPill = document.getElementById('yt-pill');
+      ytPill.textContent = g.platforms?.youtube?.status === 'live' ? 'LIVE NOW' : (g.config?.youtube?.enabled ? 'Auto-Watching' : 'Off');
+      ytPill.className = 'pill ' + (g.platforms?.youtube?.status === 'live' ? 'live' : '');
+      document.getElementById('yt-status-msg').textContent = g.platforms?.youtube?.message || 'Paste a YouTube @handle or link to start auto-watching.';
 
-      updateModalInviteUI();
+      const kickPill = document.getElementById('kick-pill');
+      kickPill.textContent = g.platforms?.kick?.status === 'live' ? 'Connected' : 'Off';
+      kickPill.className = 'pill ' + (g.platforms?.kick?.status === 'live' ? 'live' : '');
+      document.getElementById('kick-status-msg').textContent = g.platforms?.kick?.message || 'Paste Kick username to connect.';
 
-      if (forceHydrate || hydratedGuildId !== g.id) {
-        hydratedGuildId = g.id;
-        hydrateGuildForms(g, shared);
+      const feed = g.activity || [];
+      document.getElementById('activity-feed').innerHTML = feed.length
+        ? feed.slice(0, 20).map((a) => `<div class="feed-item ${escapeHtml(a.type || 'system')}"><strong>${escapeHtml(a.title)}</strong>${a.detail ? `<div class="muted">${escapeHtml(a.detail)}</div>` : ''}</div>`).join('')
+        : '<div class="muted">No activity yet.</div>';
+
+      const hist = g.history || [];
+      document.getElementById('history-list').innerHTML = hist.length
+        ? hist.map((h) => `<div class="feed-item flex" style="justify-content:space-between;"><span>${new Date(h.endedAt).toLocaleString()} — ${h.superchatCount} SC</span><button class="secondary" onclick="downloadCsv('${h.id}')">CSV</button></div>`).join('')
+        : '<div class="muted">No saved sessions yet.</div>';
+
+      if (forceHydrate) {
+        const vcSel = document.getElementById('sel-vc');
+        vcSel.innerHTML = '<option value="">-- Pick Voice Channel --</option>' + (g.voiceChannels || []).map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
+        vcSel.value = g.config?.discord?.voiceChannelId || '';
+
+        const tcSel = document.getElementById('sel-tc');
+        tcSel.innerHTML = '<option value="">-- Pick Text Channel --</option>' + (g.textChannels || []).map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
+        tcSel.value = g.config?.discord?.textChannelId || '';
+
+        document.getElementById('chk-auto-join').checked = Boolean(g.config?.discord?.autoJoinOnLive);
+        document.getElementById('chk-auto-leave').checked = Boolean(g.config?.discord?.autoLeaveOnEnd);
+        document.getElementById('chk-auto-csv').checked = Boolean(g.config?.discord?.autoPostCsv);
+
+        document.getElementById('quick-yt-input').value = g.config?.youtube?.channelLabel || g.config?.youtube?.channelId || '';
+        document.getElementById('yt-enabled').checked = Boolean(g.config?.youtube?.enabled);
+        document.getElementById('yt-channel-id').value = g.config?.youtube?.channelId || '';
+        document.getElementById('yt-video-id').value = g.config?.youtube?.liveVideoId || '';
+        document.getElementById('yt-client-id').value = g.config?.youtube?.clientId || '';
+        document.getElementById('yt-api-key').value = '';
+        document.getElementById('yt-client-secret').value = '';
+
+        document.getElementById('quick-kick-input').value = g.config?.kick?.channelSlug || '';
+        document.getElementById('kick-enabled').checked = Boolean(g.config?.kick?.enabled);
+        document.getElementById('kick-slug').value = g.config?.kick?.channelSlug || '';
+        document.getElementById('kick-chatroom').value = g.config?.kick?.chatroomId || '';
+
+        document.getElementById('sfx-preset').value = g.config?.audio?.sfxPreset || 'royal_fanfare';
+        document.getElementById('custom-sfx-url').value = g.config?.audio?.customSfxUrl || '';
+        document.getElementById('tts-lang').value = g.config?.audio?.ttsLang || 'en-IN';
+        document.getElementById('min-sc').value = g.config?.audio?.minSuperchatAmount ?? 0;
+        document.getElementById('tts-vol').value = g.config?.audio?.volume ?? 0.9;
+        document.getElementById('tts-speed').value = g.config?.audio?.ttsSpeed ?? 1.0;
+        document.getElementById('alert-prefix').value = g.config?.audio?.alertPrefix || '{author} sent {amount}.';
+        document.getElementById('tts-enabled').checked = Boolean(g.config?.audio?.ttsEnabled);
+        document.getElementById('read-memberships').checked = Boolean(g.config?.audio?.readMemberships);
+        document.getElementById('read-kick').checked = Boolean(g.config?.audio?.readKickAlerts);
+
+        draftCommands = (g.config?.mod?.commands || []).map((c) => ({
+          name: c.name || '',
+          trigger: c.trigger || '',
+          reply: c.reply || '',
+        }));
+        renderCommandsTable();
+
+        document.getElementById('mod-enabled').checked = Boolean(g.config?.mod?.enabled);
+        document.getElementById('mod-links').checked = Boolean(g.config?.mod?.blockLinks);
+        document.getElementById('mod-caps').checked = Boolean(g.config?.mod?.blockCaps);
+        document.getElementById('mod-spam').checked = Boolean(g.config?.mod?.blockSpam);
+        document.getElementById('mod-banned').value = (g.config?.mod?.bannedWords || []).join(', ');
+        document.getElementById('mod-autocomment').checked = Boolean(g.config?.mod?.autoCommentEnabled);
+        document.getElementById('mod-interval').value = g.config?.mod?.autoCommentIntervalMin || 5;
+        document.getElementById('mod-autocomments').value = (g.config?.mod?.autoComments || []).join('\n');
+        document.getElementById('mod-kick-uid').value = g.config?.mod?.kickBroadcasterUserId || '';
+
+        document.getElementById('shared-yt-id').value = data.shared?.youtubeClientId || '';
+        document.getElementById('shared-kick-id').value = data.shared?.kickClientId || '';
       }
     }
 
-    function hydrateGuildForms(g, shared) {
-      const cfg = g.config;
-      const vcSel = document.getElementById('sel-vc');
-      const tcSel = document.getElementById('sel-tc');
-      vcSel.innerHTML = '<option value="">-- Select Voice Channel --</option>' +
-        g.voiceChannels.map((c) => `<option value="${c.id}">🔊 ${escapeHtml(c.name)}</option>`).join('');
-      tcSel.innerHTML = '<option value="">-- Select Alert Text Channel --</option>' +
-        g.textChannels.map((c) => `<option value="${c.id}"># ${escapeHtml(c.name)}</option>`).join('');
-      vcSel.value = cfg.discord.voiceChannelId || '';
-      tcSel.value = cfg.discord.textChannelId || '';
-
-      document.getElementById('chk-auto-join').checked = Boolean(cfg.discord.autoJoinOnLive);
-      document.getElementById('chk-auto-leave').checked = Boolean(cfg.discord.autoLeaveOnEnd);
-      document.getElementById('chk-auto-csv').checked = Boolean(cfg.discord.autoPostCsv);
-
-      document.getElementById('yt-enabled').checked = Boolean(cfg.youtube.enabled);
-      document.getElementById('yt-channel-id').value = cfg.youtube.channelId || '';
-      document.getElementById('yt-video-id').value = cfg.youtube.liveVideoId || '';
-      document.getElementById('yt-key-badge').textContent = cfg.youtube.hasOwnApiKey
-        ? '(Custom Server Key)'
-        : (shared.hasYoutubeApiKey ? '(Using Shared Key)' : '(Missing)');
-
-      document.getElementById('kick-enabled').checked = Boolean(cfg.kick.enabled);
-      document.getElementById('kick-slug').value = cfg.kick.channelSlug || '';
-      document.getElementById('kick-chatroom').value = cfg.kick.chatroomId || '';
-
-      document.getElementById('se-enabled').checked = Boolean(cfg.streamelements.enabled);
-      document.getElementById('se-jwt-badge').textContent = cfg.streamelements.hasJwt ? '(Saved)' : '';
-
-      document.getElementById('sfx-preset').value = cfg.audio.sfxPreset || 'royal_fanfare';
-      document.getElementById('custom-sfx-url').value = cfg.audio.customSfxUrl || '';
-      toggleCustomSfxField();
-      document.getElementById('tts-lang').value = cfg.audio.ttsLang || 'en-IN';
-      document.getElementById('min-sc').value = cfg.audio.minSuperchatAmount || 0;
-      document.getElementById('tts-vol').value = cfg.audio.volume || 0.9;
-      document.getElementById('vol-label').textContent = Math.round((cfg.audio.volume || 0.9) * 100) + '%';
-      document.getElementById('tts-speed').value = cfg.audio.ttsSpeed || 1.0;
-      document.getElementById('spd-label').textContent = Number(cfg.audio.ttsSpeed || 1.0).toFixed(1) + 'x';
-      document.getElementById('alert-prefix').value = cfg.audio.alertPrefix || '{author} sent {amount}.';
-      document.getElementById('chk-tts-on').checked = Boolean(cfg.audio.ttsEnabled);
-      document.getElementById('chk-read-mem').checked = Boolean(cfg.audio.readMemberships);
-      document.getElementById('chk-read-kick').checked = Boolean(cfg.audio.readKickAlerts);
-
-      document.getElementById('mod-enabled').checked = Boolean(cfg.mod.enabled);
-      document.getElementById('mod-links').checked = Boolean(cfg.mod.blockLinks);
-      document.getElementById('mod-caps').checked = Boolean(cfg.mod.blockCaps);
-      document.getElementById('mod-spam').checked = Boolean(cfg.mod.blockSpam);
-      document.getElementById('mod-words').value = (cfg.mod.bannedWords || []).join(', ');
-      document.getElementById('mod-ac-on').checked = Boolean(cfg.mod.autoCommentEnabled);
-      document.getElementById('mod-ac-min').value = cfg.mod.autoCommentIntervalMin || 5;
-      document.getElementById('mod-ac-list').value = (cfg.mod.autoComments || []).join('\n');
-      document.getElementById('mod-cmds').value = (cfg.mod.commands || []).map((c) => `${c.trigger} = ${c.reply}`).join('\n');
-      document.getElementById('kick-bid').value = cfg.mod.kickBroadcasterUserId || '';
+    async function guildAction(subPath, body, msg) {
+      if (!activeGuildId) return showToast('Select a server first');
+      try {
+        const res = await apiFetch(`/api/servers/${encodeURIComponent(activeGuildId)}${subPath}`, { method: 'POST', body: JSON.stringify(body || {}) });
+        if (res.data) applyState(res.data, false);
+        showToast(msg || 'Saved');
+      } catch (err) { showToast(err.message); }
     }
 
-    function openAddServerModal() { updateModalInviteUI(); document.getElementById('add-server-modal').classList.add('open'); }
-    function closeAddServerModal() { document.getElementById('add-server-modal').classList.remove('open'); }
-    function selectPermMode(mode) {
-      permMode = mode;
-      document.getElementById('perm-rec').classList.toggle('active', mode === 'recommended');
-      document.getElementById('perm-adm').classList.toggle('active', mode === 'admin');
-      updateModalInviteUI();
-    }
-    function updateModalInviteUI() {
-      if (!state || !state.bot) return;
-      const b = state.bot;
-      renderAvatar(document.getElementById('modal-bot-avatar'), b.avatarUrl, b.username);
-      document.getElementById('modal-bot-tag').textContent = b.tag || b.username;
-      document.getElementById('modal-bot-stats').textContent = `Active in ${b.guildCount} server${b.guildCount === 1 ? '' : 's'}`;
-      const url = permMode === 'admin' ? b.adminInviteUrl : b.inviteUrl;
-      const inp = document.getElementById('modal-invite-url');
-      const btn = document.getElementById('modal-invite-btn');
-      inp.value = url || 'Bot is connecting to Discord...';
-      btn.href = url || '#';
-      btn.style.pointerEvents = url ? 'auto' : 'none';
-      btn.style.opacity = url ? '1' : '0.5';
-    }
-    async function copyInviteLink() {
-      const val = document.getElementById('modal-invite-url').value;
-      if (!val.startsWith('https://')) return showToast('Invite URL not ready yet', 'error');
-      try { await navigator.clipboard.writeText(val); } catch (_) { document.getElementById('modal-invite-url').select(); document.execCommand('copy'); }
-      showToast('Invite link copied!', 'success');
+    async function quickConnectYoutube() {
+      const input = document.getElementById('quick-yt-input').value.trim();
+      if (!input) return showToast('Paste a YouTube @handle or link first');
+      showToast('Detecting YouTube channel...');
+      try {
+        const res = await apiFetch(`/api/servers/${encodeURIComponent(activeGuildId)}/quick-youtube`, { method: 'POST', body: JSON.stringify({ input }) });
+        if (res.data) applyState(res.data, true);
+        showToast(`Auto-watching ${res.resolved?.channelTitle || res.resolved?.channelId}!`);
+      } catch (err) { showToast(err.message); }
     }
 
-    function saveDiscordConfig() {
+    async function quickConnectKick() {
+      const input = document.getElementById('quick-kick-input').value.trim();
+      if (!input) return showToast('Enter a Kick username first');
+      showToast('Detecting Kick chatroom...');
+      try {
+        const res = await apiFetch(`/api/servers/${encodeURIComponent(activeGuildId)}/quick-kick`, { method: 'POST', body: JSON.stringify({ input }) });
+        if (res.data) applyState(res.data, true);
+        showToast(`Connected Kick: ${res.resolved?.channelSlug}`);
+      } catch (err) { showToast(err.message); }
+    }
+
+    function saveDiscordRouting() {
       guildAction('/discord', {
         voiceChannelId: document.getElementById('sel-vc').value,
         textChannelId: document.getElementById('sel-tc').value,
         autoJoinOnLive: document.getElementById('chk-auto-join').checked,
         autoLeaveOnEnd: document.getElementById('chk-auto-leave').checked,
         autoPostCsv: document.getElementById('chk-auto-csv').checked,
-      }, 'Server routing saved');
+      }, 'Channels saved');
     }
-    function joinSelectedVc() {
-      guildAction('/join', { voiceChannelId: document.getElementById('sel-vc').value }, 'Joined selected VC');
-    }
-    async function leaveServer(guildId, name) {
-      if (!confirm(`Remove bot from "${name}"?`)) return;
-      try {
-        const res = await apiFetch(`/api/servers/${encodeURIComponent(guildId)}/leave-server`, { method: 'POST', body: '{}' });
-        if (res.data) applyState(res.data, true);
-        showToast(`Left ${name}`, 'success');
-      } catch (err) { showToast(err.message, 'error'); }
-    }
-    function saveYouTube() {
+
+    function saveYoutubeAdvanced() {
       guildAction('/youtube', {
         enabled: document.getElementById('yt-enabled').checked,
         channelId: document.getElementById('yt-channel-id').value,
         liveVideoId: document.getElementById('yt-video-id').value,
         apiKey: document.getElementById('yt-api-key').value,
-      }, 'YouTube Live saved for this server');
-      document.getElementById('yt-api-key').value = '';
+        clientId: document.getElementById('yt-client-id').value,
+        clientSecret: document.getElementById('yt-client-secret').value,
+      }, 'Advanced YouTube saved');
     }
-    function saveKick() {
+
+    function saveKickAdvanced() {
       guildAction('/kick', {
         enabled: document.getElementById('kick-enabled').checked,
         channelSlug: document.getElementById('kick-slug').value,
         chatroomId: document.getElementById('kick-chatroom').value,
-      }, 'Kick Live saved for this server');
+      }, 'Kick saved');
     }
-    function saveStreamElements() {
-      guildAction('/streamelements', {
-        enabled: document.getElementById('se-enabled').checked,
-        jwt: document.getElementById('se-jwt').value,
-      }, 'StreamElements saved');
-      document.getElementById('se-jwt').value = '';
-    }
-    function toggleCustomSfxField() {
-      document.getElementById('custom-sfx-wrap').style.display = document.getElementById('sfx-preset').value === 'custom' ? 'block' : 'none';
-    }
-    function saveAudioConfig() {
+
+    function saveAudio() {
       guildAction('/audio', {
         sfxPreset: document.getElementById('sfx-preset').value,
         customSfxUrl: document.getElementById('custom-sfx-url').value,
@@ -1326,98 +677,80 @@
         volume: Number(document.getElementById('tts-vol').value || 0.9),
         ttsSpeed: Number(document.getElementById('tts-speed').value || 1.0),
         alertPrefix: document.getElementById('alert-prefix').value,
-        ttsEnabled: document.getElementById('chk-tts-on').checked,
-        readMemberships: document.getElementById('chk-read-mem').checked,
-        readKickAlerts: document.getElementById('chk-read-kick').checked,
-      }, 'SFX & TTS saved for this server');
+        ttsEnabled: document.getElementById('tts-enabled').checked,
+        readMemberships: document.getElementById('read-memberships').checked,
+        readKickAlerts: document.getElementById('read-kick').checked,
+      }, 'Voice & SFX saved');
     }
-    function sendCustomTestAlert() {
-      guildAction('/audio/test', {
-        author: document.getElementById('test-author').value,
-        amountText: document.getElementById('test-amount').value,
-        message: document.getElementById('test-msg').value,
-      }, 'Test alert playing in VC');
-    }
-    function saveModConfig() {
-      const words = document.getElementById('mod-words').value.split(',').map((w) => w.trim()).filter(Boolean);
-      const autoComments = document.getElementById('mod-ac-list').value.split('\n').map((s) => s.trim()).filter(Boolean);
-      const commands = document.getElementById('mod-cmds').value.split('\n').map((line) => {
-        const idx = line.indexOf('=');
-        return idx === -1 ? null : { trigger: line.slice(0, idx).trim(), reply: line.slice(idx + 1).trim() };
-      }).filter(Boolean);
+
+    function saveMod() {
+      const commands = draftCommands
+        .map((c) => ({
+          name: String(c.name || '').trim(),
+          trigger: String(c.trigger || '').trim(),
+          reply: String(c.reply || '').trim(),
+        }))
+        .filter((c) => c.trigger && c.reply);
+
       guildAction('/mod', {
         enabled: document.getElementById('mod-enabled').checked,
         blockLinks: document.getElementById('mod-links').checked,
         blockCaps: document.getElementById('mod-caps').checked,
         blockSpam: document.getElementById('mod-spam').checked,
-        bannedWords: words,
-        autoCommentEnabled: document.getElementById('mod-ac-on').checked,
-        autoCommentIntervalMin: Number(document.getElementById('mod-ac-min').value || 5),
-        autoComments,
+        bannedWords: document.getElementById('mod-banned').value.split(',').map((s) => s.trim()).filter(Boolean),
+        autoCommentEnabled: document.getElementById('mod-autocomment').checked,
+        autoCommentIntervalMin: Number(document.getElementById('mod-interval').value || 5),
+        autoComments: document.getElementById('mod-autocomments').value.split('\n').map((s) => s.trim()).filter(Boolean),
         commands,
-        kickBroadcasterUserId: document.getElementById('kick-bid').value,
-      }, 'Mod & !Commands saved for this server');
+        kickBroadcasterUserId: document.getElementById('mod-kick-uid').value,
+      }, 'Commands & Mod saved');
     }
+
+    function sendLiveChat() {
+      guildAction('/mod/send-chat', { target: document.getElementById('chat-target').value, message: document.getElementById('chat-msg').value }, 'Sent to live chat');
+    }
+
     async function saveSharedOAuth() {
       try {
         const res = await apiFetch('/api/shared/config', {
           method: 'POST',
           body: JSON.stringify({
-            youtubeClientId: document.getElementById('yt-cid').value,
-            youtubeClientSecret: document.getElementById('yt-csec').value,
-            kickClientId: document.getElementById('kick-cid').value,
-            kickClientSecret: document.getElementById('kick-csec').value,
+            youtubeClientId: document.getElementById('shared-yt-id').value,
+            youtubeClientSecret: document.getElementById('shared-yt-sec').value,
+            kickClientId: document.getElementById('shared-kick-id').value,
+            kickClientSecret: document.getElementById('shared-kick-sec').value,
           }),
         });
         if (res.data) applyState(res.data, false);
-        showToast('Shared OAuth credentials saved', 'success');
-      } catch (err) { showToast(err.message, 'error'); }
+        showToast('Shared OAuth saved');
+      } catch (err) { showToast(err.message); }
     }
-    function sendInstantChat() {
-      const msg = document.getElementById('chat-msg').value.trim();
-      if (!msg) return showToast('Enter a message first', 'error');
-      guildAction('/mod/send-chat', { target: document.getElementById('chat-target').value, message: msg }, 'Sent to live chat');
-      document.getElementById('chat-msg').value = '';
+
+    function startYouTubeOAuth(perServer) {
+      const qs = perServer && activeGuildId ? `?token=${encodeURIComponent(authToken)}&guildId=${encodeURIComponent(activeGuildId)}` : `?token=${encodeURIComponent(authToken)}`;
+      window.open('/auth/youtube' + qs, '_blank', 'noopener');
     }
-    function startYouTubeOAuth() { window.open(`/auth/youtube?token=${encodeURIComponent(authToken)}`, '_blank', 'noopener'); }
-    function startKickOAuth() {
-      if (!activeGuildId) return showToast('Select a server first', 'error');
-      window.open(`/auth/kick?token=${encodeURIComponent(authToken)}&guildId=${encodeURIComponent(activeGuildId)}`, '_blank', 'noopener');
-    }
-    function endStreamSession() {
-      if (!confirm('End this server\'s stream session, save to history, and post CSV to Discord?')) return;
-      guildAction('/session/end', {}, 'Stream session ended & saved');
-    }
-    function downloadCsv(id) {
-      if (!activeGuildId) return;
-      window.open(`/api/servers/${encodeURIComponent(activeGuildId)}/session/${encodeURIComponent(id)}/csv?token=${encodeURIComponent(authToken)}`, '_blank');
-    }
-    function exportConfig() { window.open(`/api/config/export?token=${encodeURIComponent(authToken)}`, '_blank'); }
-    async function importConfig(event) {
-      const file = event.target.files && event.target.files[0];
+    function startKickOAuth() { window.open(`/auth/kick?token=${encodeURIComponent(authToken)}&guildId=${encodeURIComponent(activeGuildId)}`, '_blank', 'noopener'); }
+    function downloadCsv(id) { window.open(`/api/servers/${encodeURIComponent(activeGuildId)}/session/${encodeURIComponent(id)}/csv?token=${encodeURIComponent(authToken)}`, '_blank', 'noopener'); }
+    function exportConfig() { window.open(`/api/config/export?token=${encodeURIComponent(authToken)}`, '_blank', 'noopener'); }
+
+    async function importConfig(ev) {
+      const file = ev.target.files?.[0];
       if (!file) return;
       try {
-        const parsed = JSON.parse(await file.text());
-        const res = await apiFetch('/api/config/import', { method: 'POST', body: JSON.stringify({ config: parsed }) });
+        const res = await apiFetch('/api/config/import', { method: 'POST', body: JSON.stringify({ config: JSON.parse(await file.text()) }) });
         if (res.data) applyState(res.data, true);
-        showToast('All server configs imported', 'success');
-      } catch (err) { showToast('Invalid JSON: ' + err.message, 'error'); }
-      event.target.value = '';
+        showToast('Configs imported');
+      } catch (err) { showToast('Import failed: ' + err.message); }
     }
 
-    function switchTab(tabId) {
-      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
-      const target = document.getElementById('tab-' + tabId);
-      if (target) target.classList.add('active');
-      document.querySelectorAll('.nav-item, .m-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabId));
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-    document.querySelectorAll('.nav-item, .m-nav-btn').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
-
-    (async function boot() {
-      if (!authToken) return;
-      try { await apiFetch('/api/auth/verify'); enterApp(); } catch (_) { signOut(false); }
+    (async () => {
+      if (authToken) {
+        try { await apiFetch('/api/auth/verify'); bootApp(); }
+        catch (_) { signOut(true); }
+      }
     })();
   </script>
 </body>
 </html>
+```
