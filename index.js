@@ -54,9 +54,14 @@ const AUTH_TOKENS = new Set();
 const OAUTH_STATES = new Map();
 const SSE_CLIENTS = new Set();
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+const YT_FETCH_HEADERS = {
+  'User-Agent': BROWSER_UA,
+  'Accept-Language': 'en-US,en;q=0.9',
+  Cookie: 'SOCS=CAI; CONSENT=YES+cb.20240101-01-p0.en+FX+999',
+};
 
 // ============================================================================
-// AUTO-RESOLVERS (ZERO-QUOTA YOUTUBE /LIVE + @HANDLE + KICK SLUG)
+// BULLETPROOF YOUTUBE & KICK AUTO-RESOLVERS
 // ============================================================================
 function extractYouTubeVideoId(input) {
   const raw = String(input || '').trim();
@@ -66,11 +71,18 @@ function extractYouTubeVideoId(input) {
     const u = new URL(raw);
     if (u.searchParams.get('v')) return u.searchParams.get('v').trim();
     const parts = u.pathname.split('/').filter(Boolean);
-    const liveIdx = parts.indexOf('live');
-    if (liveIdx !== -1 && parts[liveIdx + 1]) return parts[liveIdx + 1].trim();
-    if (u.hostname.includes('youtu.be') && parts[0]) return parts[0].trim();
+    for (const seg of ['live', 'shorts', 'embed']) {
+      const idx = parts.indexOf(seg);
+      if (idx !== -1 && parts[idx + 1] && /^[a-zA-Z0-9_-]{11}$/.test(parts[idx + 1])) {
+        return parts[idx + 1].trim();
+      }
+    }
+    if (u.hostname.includes('youtu.be') && parts[0] && /^[a-zA-Z0-9_-]{11}$/.test(parts[0])) {
+      return parts[0].trim();
+    }
   } catch (_) {}
-  return raw;
+  const m = raw.match(/(?:v=|\/live\/|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+  return m ? m[1] : '';
 }
 
 async function resolveYouTubeInput(input) {
@@ -84,7 +96,7 @@ async function resolveYouTubeInput(input) {
     const handle = targetUrl.startsWith('@') ? targetUrl : `@${targetUrl.replace(/^\/+/, '')}`;
     targetUrl = `https://www.youtube.com/${handle}`;
   }
-  const res = await fetch(targetUrl, { headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9' } });
+  const res = await fetch(targetUrl, { headers: YT_FETCH_HEADERS, redirect: 'follow' });
   if (!res.ok) throw new Error(`Could not fetch YouTube channel (HTTP ${res.status})`);
   const html = await res.text();
   const idMatch =
@@ -96,22 +108,63 @@ async function resolveYouTubeInput(input) {
   return { channelId: idMatch[1], channelTitle: titleMatch ? titleMatch[1] : '' };
 }
 
-// 0-QUOTA LIVE STREAM DETECTOR (checks /channel/<id>/live HTML directly)
+// Layer 1: Zero-quota HTML check (/channel/<id>/live + /streams with SOCS consent cookie)
 async function detectLiveVideoIdZeroQuota(channelId) {
   if (!channelId) return '';
-  const url = `https://www.youtube.com/channel/${encodeURIComponent(channelId)}/live`;
-  const res = await fetch(url, {
-    headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
-    redirect: 'follow',
-  });
-  if (!res.ok) return '';
-  const html = await res.text();
-  const isLiveNow = /"isLiveNow"\s*:\s*true/.test(html) || /"isLive"\s*:\s*true/.test(html);
-  if (!isLiveNow) return '';
-  const canon = html.match(/<link rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})"/);
-  if (canon) return canon[1];
-  const vid = html.match(/"videoId"\s*:\s*"([a-zA-Z0-9_-]{11})"/);
-  return vid ? vid[1] : '';
+  try {
+    const liveUrl = `https://www.youtube.com/channel/${encodeURIComponent(channelId)}/live`;
+    const res = await fetch(liveUrl, { headers: YT_FETCH_HEADERS, redirect: 'follow' });
+    if (res.ok) {
+      const fromFinalUrl = extractYouTubeVideoId(res.url);
+      const html = await res.text();
+      const isLiveNow =
+        /"isLiveNow"\s*:\s*true/.test(html) ||
+        /"isLive"\s*:\s*true/.test(html) ||
+        /"liveBroadcastDetails"\s*:\s*\{[^}]*"isLiveNow"\s*:\s*true/.test(html);
+
+      if (isLiveNow) {
+        if (fromFinalUrl) return fromFinalUrl;
+        const canon = html.match(/<link rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})"/);
+        if (canon) return canon[1];
+        const vid = html.match(/"videoId"\s*:\s*"([a-zA-Z0-9_-]{11})"/);
+        if (vid) return vid[1];
+      }
+    }
+  } catch (err) {
+    console.warn(`[YouTube] /live check error for ${channelId}:`, err.message);
+  }
+
+  // Fallback HTML check: /channel/<id>/streams tab (looks for LIVE badge next to videoId)
+  try {
+    const streamsUrl = `https://www.youtube.com/channel/${encodeURIComponent(channelId)}/streams`;
+    const res = await fetch(streamsUrl, { headers: YT_FETCH_HEADERS, redirect: 'follow' });
+    if (res.ok) {
+      const html = await res.text();
+      const liveBlock = html.match(/"videoId":"([a-zA-Z0-9_-]{11})"[\s\S]{0,1800}?"style":"LIVE"/);
+      if (liveBlock) return liveBlock[1];
+    }
+  } catch (_) {}
+
+  return '';
+}
+
+// Layer 2: Official YouTube Data API search fallback (throttled to avoid quota burn)
+async function detectLiveVideoIdViaApi(channelId, apiKey, accessToken) {
+  if (!channelId || (!apiKey && !accessToken)) return { videoId: '', error: null };
+  try {
+    const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
+    const url = `https://www.googleapis.com/youtube/v3/search?part=id&channelId=${encodeURIComponent(channelId)}&eventType=live&type=video&maxResults=1${keyParam}`;
+    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+    const res = await fetch(url, { headers });
+    const data = await res.json();
+    if (data.error) {
+      return { videoId: '', error: data.error.message || `HTTP ${res.status}` };
+    }
+    const videoId = data.items?.[0]?.id?.videoId || '';
+    return { videoId, error: null };
+  } catch (err) {
+    return { videoId: '', error: err.message };
+  }
 }
 
 function extractKickSlug(input) {
@@ -354,9 +407,7 @@ async function loadPersistentStore() {
     } catch (_) {}
   }
   if ((persistenceMode === 'defaults' || persistenceMode === 'Valkey Ready') && fs.existsSync(LOCAL_CONFIG_PATH)) {
-    try {
-      applyLoadedSnapshot(JSON.parse(fs.readFileSync(LOCAL_CONFIG_PATH, 'utf8')));
-    } catch (_) {}
+    try { applyLoadedSnapshot(JSON.parse(fs.readFileSync(LOCAL_CONFIG_PATH, 'utf8'))); } catch (_) {}
   }
   if (DEFAULT_GUILD_ID) ensureServerConfig(DEFAULT_GUILD_ID);
   console.log(`[Persist] Loaded multi-server config (${persistenceMode}) — ${Object.keys(store.servers).length} server(s)`);
@@ -459,7 +510,16 @@ function getRuntime(guildId) {
       queue: [],
       speaking: false,
       platforms: {
-        youtube: { status: 'offline', message: 'Watching for live stream...', liveChatId: null, activeVideoId: null, nextPageToken: null, pollTimer: null, seenIds: new Set() },
+        youtube: {
+          status: 'offline',
+          message: 'Watching for live stream...',
+          liveChatId: null,
+          activeVideoId: null,
+          nextPageToken: null,
+          pollTimer: null,
+          lastApiSearchAt: 0,
+          seenIds: new Set(),
+        },
         kick: { status: 'offline', message: 'Not connected', ws: null, pingTimer: null, reconnectTimer: null },
         streamelements: { status: 'offline', message: 'Disabled' },
       },
@@ -694,7 +754,7 @@ async function endServerSession(guildId) {
 }
 
 // ============================================================================
-// PER-SERVER OAUTH & LIVE CHAT POSTING
+// PER-SERVER OAUTH & LIVE CHAT RESOLUTION + POSTING
 // ============================================================================
 function getEffectiveYoutubeApiKey(cfg) {
   return (cfg.youtube.apiKey || SHARED_YOUTUBE_API_KEY || '').trim();
@@ -748,10 +808,79 @@ async function getValidYoutubeAccessToken(guildId) {
   return t.access_token;
 }
 
+// Resolves live videoId + activeLiveChatId using 0-quota HTML -> throttled API fallback
+async function resolveActiveLiveChat(guildId, forceApiFallback = false) {
+  const cfg = ensureServerConfig(guildId);
+  const rt = getRuntime(guildId);
+  const apiKey = getEffectiveYoutubeApiKey(cfg);
+  const accessToken = await getValidYoutubeAccessToken(guildId);
+
+  if (!apiKey && !accessToken) {
+    return { ok: false, error: 'Missing YouTube API Key (and YouTube OAuth not connected)' };
+  }
+
+  let videoId = extractYouTubeVideoId(cfg.youtube.liveVideoId);
+
+  if (!videoId && cfg.youtube.channelId) {
+    videoId = await detectLiveVideoIdZeroQuota(cfg.youtube.channelId);
+    if (!videoId) {
+      const now = Date.now();
+      const canUseApiSearch = forceApiFallback || (now - (rt.platforms.youtube.lastApiSearchAt || 0) > 300_000);
+      if (canUseApiSearch) {
+        rt.platforms.youtube.lastApiSearchAt = now;
+        const apiRes = await detectLiveVideoIdViaApi(cfg.youtube.channelId, apiKey, accessToken);
+        if (apiRes.error) {
+          console.warn(`[YouTube][${guildId}] API search fallback error:`, apiRes.error);
+          return { ok: false, error: `YouTube API error: ${apiRes.error}` };
+        }
+        videoId = apiRes.videoId;
+      }
+    }
+  }
+
+  if (!videoId) {
+    return { ok: false, error: `No active live stream detected for ${cfg.youtube.channelId || 'this server'}` };
+  }
+
+  const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
+  const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+  const vRes = await fetch(
+    `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet&id=${encodeURIComponent(videoId)}${keyParam}`,
+    { headers }
+  );
+  const vData = await vRes.json();
+  if (vData.error) {
+    const errMsg = vData.error.message || `HTTP ${vRes.status}`;
+    console.warn(`[YouTube][${guildId}] videos.list error:`, errMsg);
+    return { ok: false, error: `YouTube API error: ${errMsg}` };
+  }
+
+  const item = vData.items?.[0];
+  const chatId = item?.liveStreamingDetails?.activeLiveChatId || null;
+  if (!chatId) {
+    return { ok: false, error: `Video ${videoId} has no active live chat (stream may be ended or chat disabled)` };
+  }
+
+  const isNewStream = rt.platforms.youtube.liveChatId !== chatId;
+  rt.platforms.youtube.liveChatId = chatId;
+  rt.platforms.youtube.activeVideoId = videoId;
+  if (isNewStream) {
+    rt.platforms.youtube.nextPageToken = null;
+    console.log(`[YouTube][${guildId}] Connected to LIVE stream ${videoId} (chatId ready)`);
+    addActivity(rt, 'system', `Stream LIVE (${videoId})`, item?.snippet?.title || 'Connected to YouTube Live Chat');
+  }
+  rt.platforms.youtube.status = 'live';
+  rt.platforms.youtube.message = `LIVE now (${videoId})`;
+  return { ok: true, videoId, chatId };
+}
+
 async function sendYouTubeChatMessage(rt, text) {
-  if (!rt.platforms.youtube.liveChatId) return { ok: false, error: 'YouTube live chat not active' };
+  if (!rt.platforms.youtube.liveChatId) {
+    const resolved = await resolveActiveLiveChat(rt.guildId, true);
+    if (!resolved.ok) return { ok: false, error: resolved.error };
+  }
   const token = await getValidYoutubeAccessToken(rt.guildId);
-  if (!token) return { ok: false, error: 'YouTube Mod OAuth not connected' };
+  if (!token) return { ok: false, error: 'YouTube Mod OAuth not connected — connect in Mod/Setup first' };
   const res = await fetch('https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -766,6 +895,7 @@ async function sendYouTubeChatMessage(rt, text) {
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     try { detail = (await res.json()).error?.message || detail; } catch (_) {}
+    console.warn(`[YouTube][${rt.guildId}] sendChat failed:`, detail);
     return { ok: false, error: detail };
   }
   return { ok: true };
@@ -838,7 +968,7 @@ async function evaluateAutoMod(guildId, platform, author, messageText, messageId
 }
 
 // ============================================================================
-// AUTOMATIC ZERO-QUOTA YOUTUBE LIVE WATCHER (RUNS SIMULTANEOUSLY PER SERVER)
+// AUTOMATIC YOUTUBE LIVE WATCHER (SIMULTANEOUS PER SERVER)
 // ============================================================================
 function stopYoutubePoller(rt) {
   if (rt.platforms.youtube.pollTimer) {
@@ -852,60 +982,23 @@ function stopYoutubePoller(rt) {
   rt.platforms.youtube.message = 'Offline';
 }
 
-async function pollYoutubeForGuild(guildId) {
+async function pollYoutubeForGuild(guildId, forceApiFallback = false) {
   const cfg = ensureServerConfig(guildId);
   const rt = getRuntime(guildId);
   if (!cfg.youtube.enabled) { stopYoutubePoller(rt); broadcastState(); return; }
 
-  const apiKey = getEffectiveYoutubeApiKey(cfg);
-  if (!apiKey) {
-    rt.platforms.youtube.status = 'offline';
-    rt.platforms.youtube.message = 'Missing YouTube API Key';
-    broadcastState();
-    return;
-  }
-
   try {
-    // Step 1: Find live video ID with ZERO API quota using /channel/<id>/live
-    let videoId = extractYouTubeVideoId(cfg.youtube.liveVideoId);
-    if (!videoId && cfg.youtube.channelId) {
-      videoId = await detectLiveVideoIdZeroQuota(cfg.youtube.channelId);
-    }
-
-    if (!videoId) {
-      const wasLive = rt.platforms.youtube.status === 'live';
-      rt.platforms.youtube.liveChatId = null;
-      rt.platforms.youtube.activeVideoId = null;
-      rt.platforms.youtube.nextPageToken = null;
-      rt.platforms.youtube.status = 'offline';
-      rt.platforms.youtube.message = 'Auto-watching (channel offline)';
-      if (wasLive) await endServerSession(guildId);
-      broadcastState();
-      rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), 35_000);
-      return;
-    }
-
-    // Step 2: Get activeLiveChatId (only 1 API unit!)
-    if (!rt.platforms.youtube.liveChatId || rt.platforms.youtube.activeVideoId !== videoId) {
-      const vRes = await fetch(`https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(apiKey)}`);
-      const vData = await vRes.json();
-      const chatId = vData.items?.[0]?.liveStreamingDetails?.activeLiveChatId || null;
-      if (!chatId) {
+    if (!rt.platforms.youtube.liveChatId) {
+      const resolved = await resolveActiveLiveChat(guildId, forceApiFallback);
+      if (!resolved.ok) {
         const wasLive = rt.platforms.youtube.status === 'live';
-        rt.platforms.youtube.liveChatId = null;
         rt.platforms.youtube.status = 'offline';
-        rt.platforms.youtube.message = 'Auto-watching (waiting for live chat)';
+        rt.platforms.youtube.message = resolved.error || 'Auto-watching (channel offline)';
         if (wasLive) await endServerSession(guildId);
         broadcastState();
-        rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), 30_000);
+        rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId, false), 30_000);
         return;
       }
-      rt.platforms.youtube.liveChatId = chatId;
-      rt.platforms.youtube.activeVideoId = videoId;
-      rt.platforms.youtube.nextPageToken = null;
-      rt.platforms.youtube.status = 'live';
-      rt.platforms.youtube.message = `LIVE now (${videoId})`;
-      addActivity(rt, 'system', `Stream detected LIVE (${videoId})`, 'Auto-connected to YouTube Live Chat');
       if (cfg.discord.autoJoinOnLive && cfg.discord.voiceChannelId && !rt.connection) {
         connectGuildVoice(guildId, cfg.discord.voiceChannelId).catch((err) => {
           addActivity(rt, 'error', 'Auto-join VC failed', err.message);
@@ -914,21 +1007,26 @@ async function pollYoutubeForGuild(guildId) {
       broadcastState();
     }
 
-    // Step 3: Poll Live Chat messages
-    const chatUrl = `https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=${encodeURIComponent(rt.platforms.youtube.liveChatId)}&part=snippet,authorDetails&key=${encodeURIComponent(apiKey)}${rt.platforms.youtube.nextPageToken ? `&pageToken=${encodeURIComponent(rt.platforms.youtube.nextPageToken)}` : ''}`;
-    const cRes = await fetch(chatUrl);
+    const apiKey = getEffectiveYoutubeApiKey(cfg);
+    const accessToken = await getValidYoutubeAccessToken(guildId);
+    const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
+    const pageParam = rt.platforms.youtube.nextPageToken ? `&pageToken=${encodeURIComponent(rt.platforms.youtube.nextPageToken)}` : '';
+    const chatUrl = `https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=${encodeURIComponent(rt.platforms.youtube.liveChatId)}&part=snippet,authorDetails${keyParam}${pageParam}`;
+    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+    const cRes = await fetch(chatUrl, { headers });
     const cData = await cRes.json();
 
     if (cData.error) {
-      const msg = cData.error.message || 'YouTube API error';
+      const msg = cData.error.message || `HTTP ${cRes.status}`;
+      console.warn(`[YouTube][${guildId}] liveChat.messages error:`, msg);
       const ended = /liveChatEnded|notFound|disabled/i.test(msg);
       rt.platforms.youtube.liveChatId = null;
       rt.platforms.youtube.activeVideoId = null;
       rt.platforms.youtube.status = 'offline';
-      rt.platforms.youtube.message = ended ? 'Stream ended — auto-watching' : msg;
+      rt.platforms.youtube.message = ended ? 'Stream ended — auto-watching' : `YouTube error: ${msg}`;
       if (ended) await endServerSession(guildId);
       broadcastState();
-      rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), 25_000);
+      rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId, false), 20_000);
       return;
     }
 
@@ -978,12 +1076,13 @@ async function pollYoutubeForGuild(guildId) {
     }
 
     const delay = Math.max(2500, Math.min(Number(cData.pollingIntervalMillis || 3500), 6000));
-    rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), delay);
+    rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId, false), delay);
   } catch (err) {
+    console.warn(`[YouTube][${guildId}] poll exception:`, err.message);
     rt.platforms.youtube.status = 'offline';
     rt.platforms.youtube.message = err.message;
     broadcastState();
-    rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId), 25_000);
+    rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId, false), 20_000);
   }
 }
 
@@ -1095,7 +1194,10 @@ discordClient.once(Events.ClientReady, (c) => {
   for (const [guildId] of c.guilds.cache) {
     const cfg = ensureServerConfig(guildId);
     getRuntime(guildId);
-    if (cfg.youtube.enabled) pollYoutubeForGuild(guildId);
+    if (cfg.youtube.enabled || cfg.youtube.channelId || cfg.youtube.liveVideoId) {
+      cfg.youtube.enabled = true;
+      pollYoutubeForGuild(guildId, true);
+    }
     if (cfg.kick.enabled) startKickClient(guildId);
     syncAutoCommentTimer(guildId);
   }
@@ -1272,7 +1374,18 @@ app.post('/api/login', (req, res) => {
 });
 
 app.get('/api/auth/verify', requireAuth, (_req, res) => res.json({ ok: true }));
-app.get('/api/status', requireAuth, (_req, res) => res.json({ ok: true, data: buildState() }));
+
+app.get('/api/status', requireAuth, async (_req, res) => {
+  // If any server has YouTube enabled & offline, trigger a fresh check cleanly
+  for (const [gid] of discordClient.guilds.cache) {
+    const cfg = ensureServerConfig(gid);
+    const rt = getRuntime(gid);
+    if (cfg.youtube.enabled && !rt.platforms.youtube.liveChatId) {
+      pollYoutubeForGuild(gid, false).catch(() => {});
+    }
+  }
+  res.json({ ok: true, data: buildState() });
+});
 
 app.get('/api/events', requireAuth, (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
@@ -1285,7 +1398,6 @@ app.get('/api/events', requireAuth, (req, res) => {
   req.on('close', () => { clearInterval(hb); SSE_CLIENTS.delete(res); });
 });
 
-// 1-Click Auto-Setup Endpoints (Resolve @handle/URL & Kick Username automatically)
 app.post('/api/servers/:guildId/quick-youtube', requireAuth, async (req, res) => {
   try {
     const guildId = req.params.guildId;
@@ -1298,7 +1410,7 @@ app.post('/api/servers/:guildId/quick-youtube', requireAuth, async (req, res) =>
     cfg.youtube.channelLabel = resolved.channelTitle || input;
     cfg.youtube.liveVideoId = '';
     stopYoutubePoller(rt);
-    pollYoutubeForGuild(guildId);
+    await pollYoutubeForGuild(guildId, true);
     schedulePersist();
     broadcastState();
     res.json({ ok: true, resolved, data: buildState() });
@@ -1377,19 +1489,19 @@ app.post('/api/servers/:guildId/leave-server', requireAuth, async (req, res) => 
   catch (err) { res.status(400).json({ ok: false, error: err.message }); }
 });
 
-app.post('/api/servers/:guildId/youtube', requireAuth, (req, res) => {
+app.post('/api/servers/:guildId/youtube', requireAuth, async (req, res) => {
   const guildId = req.params.guildId;
   const cfg = ensureServerConfig(guildId);
   const rt = getRuntime(guildId);
   const b = req.body || {};
-  cfg.youtube.enabled = Boolean(b.enabled);
+  cfg.youtube.enabled = Boolean(b.enabled || b.liveVideoId);
   if (typeof b.channelId === 'string') cfg.youtube.channelId = b.channelId.trim();
   cfg.youtube.liveVideoId = extractYouTubeVideoId(b.liveVideoId);
   if (typeof b.apiKey === 'string' && b.apiKey.trim()) cfg.youtube.apiKey = b.apiKey.trim();
   if (typeof b.clientId === 'string') cfg.youtube.clientId = b.clientId.trim();
   if (typeof b.clientSecret === 'string' && b.clientSecret.trim()) cfg.youtube.clientSecret = b.clientSecret.trim();
   stopYoutubePoller(rt);
-  if (cfg.youtube.enabled) pollYoutubeForGuild(guildId);
+  if (cfg.youtube.enabled) await pollYoutubeForGuild(guildId, true);
   schedulePersist();
   broadcastState();
   res.json({ ok: true, data: buildState() });
