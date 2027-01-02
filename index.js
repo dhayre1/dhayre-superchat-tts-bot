@@ -922,13 +922,38 @@ async function refreshTokenWithCreds(t, creds, onUpdate, onRevoke, label) {
   return null;
 }
 
+const OAUTH_QUOTA_REST_MS = 30 * 60_000; // Re-probe resting project every 30 min (no hardcoded reset clock!)
+
+function getConnectedYoutubeProjectCount(guildId) {
+  const cfg = ensureServerConfig(guildId);
+  let count = 0;
+  if (cfg.youtube.youtubeTokens?.access_token) count += 1;
+  if (store.shared.youtubeTokens?.access_token) count += 1;
+  for (const b of (store.shared.youtubeBackupClients || [])) {
+    if (b?.tokens?.access_token) count += 1;
+  }
+  return Math.max(1, count);
+}
+
+function getAutoCommentDailyBudget(guildId) {
+  // Automatically scales with every backup added: 7,500 write units per connected project
+  // (reserving 2,500 units/project for !commands, warnings & timeouts)
+  return getConnectedYoutubeProjectCount(guildId) * 7500;
+}
+
 function getYoutubeWriteCandidates(guildId) {
   const cfg = ensureServerConfig(guildId);
-  const today = getQuotaDayKey();
-  const candidates = [];
+  const now = Date.now();
+  const ready = [];
+  const resting = [];
 
-  if (cfg.youtube.youtubeTokens?.access_token && cfg.youtube.exhaustedDay !== today) {
-    candidates.push({
+  const pushEntry = (entry, exhaustedUntil) => {
+    if (!exhaustedUntil || now >= exhaustedUntil) ready.push(entry);
+    else resting.push({ ...entry, exhaustedUntil });
+  };
+
+  if (cfg.youtube.youtubeTokens?.access_token) {
+    pushEntry({
       label: 'Server OAuth',
       getToken: () => refreshTokenWithCreds(
         cfg.youtube.youtubeTokens,
@@ -937,12 +962,13 @@ function getYoutubeWriteCandidates(guildId) {
         () => { cfg.youtube.youtubeTokens = null; },
         `guild:${guildId}`
       ),
-      markExhausted: () => { cfg.youtube.exhaustedDay = today; schedulePersist(); broadcastState(); },
-    });
+      markExhausted: () => { cfg.youtube.exhaustedUntil = Date.now() + OAUTH_QUOTA_REST_MS; schedulePersist(); broadcastState(); },
+      markHealthy: () => { if (cfg.youtube.exhaustedUntil) { cfg.youtube.exhaustedUntil = 0; schedulePersist(); broadcastState(); } },
+    }, Number(cfg.youtube.exhaustedUntil || 0));
   }
 
-  if (store.shared.youtubeTokens?.access_token && store.shared.youtubeExhaustedDay !== today) {
-    candidates.push({
+  if (store.shared.youtubeTokens?.access_token) {
+    pushEntry({
       label: 'Primary Shared OAuth',
       getToken: () => refreshTokenWithCreds(
         store.shared.youtubeTokens,
@@ -951,13 +977,14 @@ function getYoutubeWriteCandidates(guildId) {
         () => { store.shared.youtubeTokens = null; },
         'shared'
       ),
-      markExhausted: () => { store.shared.youtubeExhaustedDay = today; schedulePersist(); broadcastState(); },
-    });
+      markExhausted: () => { store.shared.youtubeExhaustedUntil = Date.now() + OAUTH_QUOTA_REST_MS; schedulePersist(); broadcastState(); },
+      markHealthy: () => { if (store.shared.youtubeExhaustedUntil) { store.shared.youtubeExhaustedUntil = 0; schedulePersist(); broadcastState(); } },
+    }, Number(store.shared.youtubeExhaustedUntil || 0));
   }
 
   for (const b of (store.shared.youtubeBackupClients || [])) {
-    if (b?.tokens?.access_token && b.exhaustedDay !== today) {
-      candidates.push({
+    if (b?.tokens?.access_token) {
+      pushEntry({
         label: b.label || 'Backup Project',
         getToken: () => refreshTokenWithCreds(
           b.tokens,
@@ -966,11 +993,17 @@ function getYoutubeWriteCandidates(guildId) {
           () => { b.tokens = null; },
           `backup:${b.id}`
         ),
-        markExhausted: () => { b.exhaustedDay = today; schedulePersist(); broadcastState(); },
-      });
+        markExhausted: () => { b.exhaustedUntil = Date.now() + OAUTH_QUOTA_REST_MS; schedulePersist(); broadcastState(); },
+        markHealthy: () => { if (b.exhaustedUntil) { b.exhaustedUntil = 0; schedulePersist(); broadcastState(); } },
+      }, Number(b.exhaustedUntil || 0));
     }
   }
-  return candidates;
+
+  // Always prefer Primary -> Backup 1 -> Backup 2 -> ... that are ready.
+  // If all are resting, probe the oldest-rested one last so recovery is automatic the moment Google resets!
+  if (ready.length > 0) return ready;
+  resting.sort((a, b) => a.exhaustedUntil - b.exhaustedUntil);
+  return resting.slice(0, 1);
 }
 
 async function getValidYoutubeAccessToken(guildId) {
@@ -1082,6 +1115,7 @@ async function sendYouTubeChatMessage(rt, text) {
       }),
     });
     if (res.ok) {
+      if (cand.markHealthy) cand.markHealthy();
       recordYoutubeWriteUnits(rt.guildId, 50);
       return { ok: true };
     }
@@ -1209,6 +1243,7 @@ async function timeoutYouTubeUser(rt, authorChannelId, durationSeconds = 300) {
       }),
     });
     if (res.ok) {
+      if (cand.markHealthy) cand.markHealthy();
       recordYoutubeWriteUnits(rt.guildId, 50);
       return { ok: true };
     }
@@ -1768,7 +1803,7 @@ function syncAutoCommentTimer(guildId) {
     const msg = msgs[rt.autoCommentIdx % msgs.length];
     rt.autoCommentIdx += 1;
     const ytWriteUsed = getDailyYoutubeWriteUnits(guildId);
-    const ytRes = (ytLive && ytWriteUsed < 6500) ? await sendYouTubeChatMessage(rt, msg) : { ok: false };
+    const ytRes = (ytLive && ytWriteUsed < getAutoCommentDailyBudget(guildId)) ? await sendYouTubeChatMessage(rt, msg) : { ok: false };
     const kickRes = kickLive ? await sendKickChatMessage(guildId, msg) : { ok: false };
     if (ytRes.ok || kickRes.ok) addActivity(rt, 'mod', 'Auto-comment posted', msg);
   }, intervalMs);
@@ -1924,7 +1959,7 @@ function buildState() {
     shared: {
       youtubeModConnected: Boolean(store.shared.youtubeTokens?.access_token),
       youtubeModChannel: store.shared.youtubeTokens?.channelTitle || '',
-      youtubeExhaustedToday: store.shared.youtubeExhaustedDay === getQuotaDayKey(),
+      youtubeExhaustedToday: Boolean(store.shared.youtubeExhaustedUntil && Date.now() < store.shared.youtubeExhaustedUntil),
       hasYoutubeApiKey: Boolean(SHARED_YOUTUBE_API_KEY),
       youtubeClientId: store.shared.youtubeClientId || '',
       kickClientId: store.shared.kickClientId || '',
@@ -1935,7 +1970,7 @@ function buildState() {
         hasSecret: Boolean(b.clientSecret),
         connected: Boolean(b.tokens?.access_token),
         channelTitle: b.tokens?.channelTitle || '',
-        exhaustedToday: b.exhaustedDay === getQuotaDayKey(),
+        exhaustedToday: Boolean(b.exhaustedUntil && Date.now() < b.exhaustedUntil),
       })),
     },
     guilds,
@@ -2274,14 +2309,14 @@ app.post('/api/oauth/disconnect', requireAuth, (req, res) => {
   if (platform === 'youtube') {
     if (scope === 'backup' && backupId) {
       const bk = (store.shared.youtubeBackupClients || []).find((x) => x.id === backupId);
-      if (bk) { bk.tokens = null; bk.exhaustedDay = ''; }
+      if (bk) { bk.tokens = null; bk.exhaustedUntil = 0; }
     } else if (scope === 'shared' || !guildId) {
       store.shared.youtubeTokens = null;
-      store.shared.youtubeExhaustedDay = '';
+      store.shared.youtubeExhaustedUntil = 0;
     } else {
       const cfg = ensureServerConfig(guildId);
       cfg.youtube.youtubeTokens = null;
-      cfg.youtube.exhaustedDay = '';
+      cfg.youtube.exhaustedUntil = 0;
       addActivity(getRuntime(guildId), 'system', 'YouTube Mod signed out', 'Server YouTube account disconnected');
     }
   } else if (platform === 'kick' && guildId) {
@@ -2390,14 +2425,14 @@ app.get('/auth/youtube/callback', async (req, res) => {
     };
     if (bkObj) {
       bkObj.tokens = { ...tokenObj, refresh_token: tokenObj.refresh_token || bkObj.tokens?.refresh_token || '' };
-      bkObj.exhaustedDay = '';
+      bkObj.exhaustedUntil = 0;
     } else if (st.guildId) {
       const cfg = ensureServerConfig(st.guildId);
       cfg.youtube.youtubeTokens = { ...tokenObj, refresh_token: tokenObj.refresh_token || cfg.youtube.youtubeTokens?.refresh_token || '' };
-      cfg.youtube.exhaustedDay = '';
+      cfg.youtube.exhaustedUntil = 0;
     } else {
       store.shared.youtubeTokens = { ...tokenObj, refresh_token: tokenObj.refresh_token || store.shared.youtubeTokens?.refresh_token || '' };
-      store.shared.youtubeExhaustedDay = '';
+      store.shared.youtubeExhaustedUntil = 0;
     }
     schedulePersist();
     broadcastState();
