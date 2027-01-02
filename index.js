@@ -163,7 +163,7 @@ async function detectLiveVideoIdViaApi(channelId, apiKey, accessToken) {
 
     const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
     const url = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet&id=${encodeURIComponent(ids.join(','))}${keyParam}`;
-    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+    const headers = (!apiKey && accessToken) ? { Authorization: `Bearer ${accessToken}` } : {};
     const res = await fetch(url, { headers });
     const data = await res.json();
     if (data.error) {
@@ -802,7 +802,7 @@ async function getValidYoutubeAccessToken(guildId) {
   const creds = useServerToken
     ? getEffectiveYoutubeOAuthCreds(guildId)
     : { clientId: store.shared.youtubeClientId, clientSecret: store.shared.youtubeClientSecret };
-  if (!t.refresh_token || !creds.clientId || !creds.clientSecret) return t.access_token;
+  if (!t.refresh_token || !creds.clientId || !creds.clientSecret) return null;
   try {
     const res = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
@@ -821,8 +821,15 @@ async function getValidYoutubeAccessToken(guildId) {
       schedulePersist();
       return data.access_token;
     }
+    if (data.error === 'invalid_grant') {
+      console.warn(`[YouTube OAuth] Refresh token revoked/expired (${useServerToken ? guildId : 'shared'}) — clearing stale token`);
+      if (useServerToken) cfg.youtube.youtubeTokens = null;
+      else store.shared.youtubeTokens = null;
+      schedulePersist();
+      broadcastState();
+    }
   } catch (_) {}
-  return t.access_token;
+  return null;
 }
 
 // Resolves live videoId + activeLiveChatId using 0-quota HTML -> throttled API fallback
@@ -860,7 +867,7 @@ async function resolveActiveLiveChat(guildId, forceApiFallback = false) {
   }
 
   const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
-  const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+  const headers = (!apiKey && accessToken) ? { Authorization: `Bearer ${accessToken}` } : {};
   const vRes = await fetch(
     `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet&id=${encodeURIComponent(videoId)}${keyParam}`,
     { headers }
@@ -1171,9 +1178,9 @@ async function pollYoutubeForGuild(guildId, forceApiFallback = false) {
     }
 
     const apiKey = getEffectiveYoutubeApiKey(cfg);
-    const accessToken = await getValidYoutubeAccessToken(guildId);
+    const accessToken = apiKey ? null : await getValidYoutubeAccessToken(guildId);
     const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
-    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+    const headers = (!apiKey && accessToken) ? { Authorization: `Bearer ${accessToken}` } : {};
 
     // Every 45s verify broadcast hasn't ended (catches streams that end before chat closes)
     if (rt.platforms.youtube.activeVideoId && Date.now() - (rt.platforms.youtube.lastLiveCheckAt || 0) > 45_000) {
@@ -1846,12 +1853,30 @@ app.post('/api/oauth/disconnect', requireAuth, (req, res) => {
 });
 
 // OAuth Routes
+function signOAuthState(payloadObj) {
+  const data = Buffer.from(JSON.stringify({ ...payloadObj, ts: Date.now() })).toString('base64url');
+  const sig = crypto.createHmac('sha256', DASHBOARD_PASSWORD || 'dhayre-oauth-key').update(data).digest('base64url');
+  return `${data}.${sig}`;
+}
+
+function verifyOAuthState(token, expectedKind) {
+  try {
+    const [data, sig] = String(token || '').split('.');
+    if (!data || !sig) return null;
+    const expected = crypto.createHmac('sha256', DASHBOARD_PASSWORD || 'dhayre-oauth-key').update(data).digest('base64url');
+    if (sig !== expected) return null;
+    const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
+    if (parsed.kind !== expectedKind) return null;
+    if (Date.now() - Number(parsed.ts || 0) > 20 * 60_000) return null;
+    return parsed;
+  } catch (_) { return null; }
+}
+
 app.get('/auth/youtube', requireAuth, (req, res) => {
   const guildId = String(req.query.guildId || '').trim();
   const creds = getEffectiveYoutubeOAuthCreds(guildId);
   if (!creds.clientId || !creds.clientSecret) return res.status(400).send('Save your YouTube Client ID & Secret first.');
-  const state = crypto.randomBytes(16).toString('hex');
-  OAUTH_STATES.set(state, { kind: 'youtube', guildId, createdAt: Date.now() });
+  const state = signOAuthState({ kind: 'youtube', guildId });
   const redirectUri = `${getBaseUrl(req)}/auth/youtube/callback`;
   const ytScopes = 'https://www.googleapis.com/auth/youtube https://www.googleapis.com/auth/youtube.force-ssl';
   res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(creds.clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent(ytScopes)}&access_type=offline&prompt=${encodeURIComponent('consent select_account')}&state=${encodeURIComponent(state)}`);
@@ -1859,9 +1884,8 @@ app.get('/auth/youtube', requireAuth, (req, res) => {
 
 app.get('/auth/youtube/callback', async (req, res) => {
   const { code, state } = req.query;
-  const st = OAUTH_STATES.get(String(state || ''));
-  OAUTH_STATES.delete(String(state || ''));
-  if (!code || !st || st.kind !== 'youtube') return res.status(400).send('Invalid or expired YouTube OAuth state.');
+  const st = verifyOAuthState(String(state || ''), 'youtube');
+  if (!code || !st) return res.status(400).send('Invalid or expired YouTube OAuth state. Please close this tab and click Connect YouTube Mod again.');
   try {
     const creds = getEffectiveYoutubeOAuthCreds(st.guildId);
     const tRes = await fetch('https://oauth2.googleapis.com/token', {
