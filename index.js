@@ -329,6 +329,8 @@ const store = {
     kickClientId: (process.env.KICK_CLIENT_ID || '').trim(),
     kickClientSecret: (process.env.KICK_CLIENT_SECRET || '').trim(),
     youtubeTokens: null,
+    youtubeExhaustedDay: '',
+    youtubeBackupClients: [],
   },
   servers: {},
 };
@@ -419,7 +421,10 @@ function ensureServerConfig(guildId) {
 
 function applyLoadedSnapshot(parsed) {
   if (!parsed || typeof parsed !== 'object') return;
-  if (parsed.shared && typeof parsed.shared === 'object') store.shared = { ...store.shared, ...parsed.shared };
+  if (parsed.shared && typeof parsed.shared === 'object') {
+    store.shared = { ...store.shared, ...parsed.shared };
+    if (!Array.isArray(store.shared.youtubeBackupClients)) store.shared.youtubeBackupClients = [];
+  }
   if (parsed.servers && typeof parsed.servers === 'object') {
     for (const [gid, cfg] of Object.entries(parsed.servers)) {
       store.servers[gid] = mergeServerConfig(gid, cfg);
@@ -577,6 +582,7 @@ function getRuntime(guildId) {
       autoCommentIdx: 0,
       commandCooldowns: new Map(),
       spamTracker: new Map(),
+      spamStrikes: new Map(),
       session: createFreshSession(),
       activity: [],
     };
@@ -587,9 +593,23 @@ function getRuntime(guildId) {
   return runtimes.get(guildId);
 }
 
+const SYSTEM_LOGS = [];
+function pushSystemLog(level, scope, title, detail = '') {
+  SYSTEM_LOGS.unshift({
+    ts: new Date().toISOString(),
+    level: level || 'system',
+    scope: scope || 'Bot',
+    title: String(title || ''),
+    detail: String(detail || ''),
+  });
+  if (SYSTEM_LOGS.length > 250) SYSTEM_LOGS.length = 250;
+}
+
 function addActivity(rt, type, title, detail = '') {
   rt.activity.unshift({ ts: new Date().toISOString(), type, title, detail });
   if (rt.activity.length > 60) rt.activity.length = 60;
+  const gName = discordClient.guilds.cache.get(rt.guildId)?.name || 'Server';
+  pushSystemLog(type || 'system', gName, title, detail);
   broadcastState();
 }
 
@@ -871,16 +891,10 @@ function getEffectiveKickOAuthCreds(guildId) {
   return { clientId: store.shared.kickClientId.trim(), clientSecret: store.shared.kickClientSecret.trim() };
 }
 
-async function getValidYoutubeAccessToken(guildId) {
-  const cfg = ensureServerConfig(guildId);
-  const useServerToken = Boolean(cfg.youtube.youtubeTokens?.access_token);
-  const t = useServerToken ? cfg.youtube.youtubeTokens : store.shared.youtubeTokens;
+async function refreshTokenWithCreds(t, creds, onUpdate, onRevoke, label) {
   if (!t || !t.access_token) return null;
   if (t.expiry_date && Date.now() < t.expiry_date - 60_000) return t.access_token;
-  const creds = useServerToken
-    ? getEffectiveYoutubeOAuthCreds(guildId)
-    : { clientId: store.shared.youtubeClientId, clientSecret: store.shared.youtubeClientSecret };
-  if (!t.refresh_token || !creds.clientId || !creds.clientSecret) return null;
+  if (!t.refresh_token || !creds?.clientId || !creds?.clientSecret) return null;
   try {
     const res = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
@@ -894,19 +908,77 @@ async function getValidYoutubeAccessToken(guildId) {
     const data = await res.json();
     if (data.access_token) {
       const updated = { ...t, access_token: data.access_token, expiry_date: Date.now() + Number(data.expires_in || 3600) * 1000 };
-      if (useServerToken) cfg.youtube.youtubeTokens = updated;
-      else store.shared.youtubeTokens = updated;
+      onUpdate(updated);
       schedulePersist();
       return data.access_token;
     }
     if (data.error === 'invalid_grant') {
-      console.warn(`[YouTube OAuth] Refresh token revoked/expired (${useServerToken ? guildId : 'shared'}) — clearing stale token`);
-      if (useServerToken) cfg.youtube.youtubeTokens = null;
-      else store.shared.youtubeTokens = null;
+      console.warn(`[YouTube OAuth] Refresh token revoked/expired (${label}) — clearing stale token`);
+      onRevoke();
       schedulePersist();
       broadcastState();
     }
   } catch (_) {}
+  return null;
+}
+
+function getYoutubeWriteCandidates(guildId) {
+  const cfg = ensureServerConfig(guildId);
+  const today = getQuotaDayKey();
+  const candidates = [];
+
+  if (cfg.youtube.youtubeTokens?.access_token && cfg.youtube.exhaustedDay !== today) {
+    candidates.push({
+      label: 'Server OAuth',
+      getToken: () => refreshTokenWithCreds(
+        cfg.youtube.youtubeTokens,
+        getEffectiveYoutubeOAuthCreds(guildId),
+        (u) => { cfg.youtube.youtubeTokens = u; },
+        () => { cfg.youtube.youtubeTokens = null; },
+        `guild:${guildId}`
+      ),
+      markExhausted: () => { cfg.youtube.exhaustedDay = today; schedulePersist(); broadcastState(); },
+    });
+  }
+
+  if (store.shared.youtubeTokens?.access_token && store.shared.youtubeExhaustedDay !== today) {
+    candidates.push({
+      label: 'Primary Shared OAuth',
+      getToken: () => refreshTokenWithCreds(
+        store.shared.youtubeTokens,
+        { clientId: store.shared.youtubeClientId, clientSecret: store.shared.youtubeClientSecret },
+        (u) => { store.shared.youtubeTokens = u; },
+        () => { store.shared.youtubeTokens = null; },
+        'shared'
+      ),
+      markExhausted: () => { store.shared.youtubeExhaustedDay = today; schedulePersist(); broadcastState(); },
+    });
+  }
+
+  for (const b of (store.shared.youtubeBackupClients || [])) {
+    if (b?.tokens?.access_token && b.exhaustedDay !== today) {
+      candidates.push({
+        label: b.label || 'Backup Project',
+        getToken: () => refreshTokenWithCreds(
+          b.tokens,
+          { clientId: b.clientId, clientSecret: b.clientSecret },
+          (u) => { b.tokens = u; },
+          () => { b.tokens = null; },
+          `backup:${b.id}`
+        ),
+        markExhausted: () => { b.exhaustedDay = today; schedulePersist(); broadcastState(); },
+      });
+    }
+  }
+  return candidates;
+}
+
+async function getValidYoutubeAccessToken(guildId) {
+  const candidates = getYoutubeWriteCandidates(guildId);
+  for (const c of candidates) {
+    const tok = await c.getToken();
+    if (tok) return tok;
+  }
   return null;
 }
 
@@ -990,32 +1062,48 @@ async function sendYouTubeChatMessage(rt, text) {
     const resolved = await resolveActiveLiveChat(rt.guildId, true);
     if (!resolved.ok) return { ok: false, error: resolved.error };
   }
-  const token = await getValidYoutubeAccessToken(rt.guildId);
-  if (!token) return { ok: false, error: 'YouTube Mod OAuth not connected — connect in Mod/Setup first' };
-  const res = await fetch('https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      snippet: {
-        liveChatId: rt.platforms.youtube.liveChatId,
-        type: 'textMessageEvent',
-        textMessageDetails: { messageText: String(text).slice(0, 200) },
-      },
-    }),
-  });
-  if (!res.ok) {
+  const candidates = getYoutubeWriteCandidates(rt.guildId);
+  if (!candidates.length) {
+    return { ok: false, error: 'No active YouTube Mod OAuth available (connect one or add a Backup Project)' };
+  }
+  let lastErr = 'YouTube send failed';
+  for (const cand of candidates) {
+    const token = await cand.getToken();
+    if (!token) continue;
+    const res = await fetch('https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        snippet: {
+          liveChatId: rt.platforms.youtube.liveChatId,
+          type: 'textMessageEvent',
+          textMessageDetails: { messageText: String(text).slice(0, 200) },
+        },
+      }),
+    });
+    if (res.ok) {
+      recordYoutubeWriteUnits(rt.guildId, 50);
+      return { ok: true };
+    }
     let detail = `HTTP ${res.status}`;
+    let reason = '';
     try {
       const errJson = await res.json();
-      const reason = errJson.error?.errors?.[0]?.reason;
+      reason = errJson.error?.errors?.[0]?.reason || '';
       const msg = errJson.error?.message;
       detail = msg ? (reason ? `${msg} (${reason})` : msg) : detail;
     } catch (_) {}
-    console.warn(`[YouTube][${rt.guildId}] sendChat failed:`, detail);
+    lastErr = detail;
+    if (/quota/i.test(`${reason} ${detail}`)) {
+      cand.markExhausted();
+      console.warn(`[YouTube][${rt.guildId}] ${cand.label} hit quota — switching to next backup client!`);
+      addActivity(rt, 'system', `Switched from ${cand.label}`, 'Quota full — failing over to backup YouTube client');
+      continue;
+    }
+    console.warn(`[YouTube][${rt.guildId}] sendChat failed (${cand.label}):`, detail);
     return { ok: false, error: detail };
   }
-  recordYoutubeWriteUnits(rt.guildId, 50);
-  return { ok: true };
+  return { ok: false, error: lastErr };
 }
 
 async function sendKickChatMessage(guildId, text) {
@@ -1102,27 +1190,44 @@ function checkFuzzySpam(rt, userKey, rawText) {
 
 async function timeoutYouTubeUser(rt, authorChannelId, durationSeconds = 300) {
   if (!rt.platforms.youtube.liveChatId || !authorChannelId) return { ok: false, error: 'Missing liveChatId or channelId' };
-  const token = await getValidYoutubeAccessToken(rt.guildId);
-  if (!token) return { ok: false, error: 'YouTube Mod OAuth not connected' };
-  const res = await fetch('https://www.googleapis.com/youtube/v3/liveChat/bans?part=snippet', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      snippet: {
-        liveChatId: rt.platforms.youtube.liveChatId,
-        type: 'temporary',
-        banDurationSeconds: Math.max(10, Math.min(86400, Number(durationSeconds || 300))),
-        bannedUserDetails: { channelId: authorChannelId },
-      },
-    }),
-  });
-  if (!res.ok) {
+  const candidates = getYoutubeWriteCandidates(rt.guildId);
+  if (!candidates.length) return { ok: false, error: 'No active YouTube Mod OAuth available' };
+  let lastErr = 'Timeout failed';
+  for (const cand of candidates) {
+    const token = await cand.getToken();
+    if (!token) continue;
+    const res = await fetch('https://www.googleapis.com/youtube/v3/liveChat/bans?part=snippet', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        snippet: {
+          liveChatId: rt.platforms.youtube.liveChatId,
+          type: 'temporary',
+          banDurationSeconds: Math.max(10, Math.min(86400, Number(durationSeconds || 300))),
+          bannedUserDetails: { channelId: authorChannelId },
+        },
+      }),
+    });
+    if (res.ok) {
+      recordYoutubeWriteUnits(rt.guildId, 50);
+      return { ok: true };
+    }
     let detail = `HTTP ${res.status}`;
-    try { detail = (await res.json()).error?.message || detail; } catch (_) {}
+    let reason = '';
+    try {
+      const errJson = await res.json();
+      reason = errJson.error?.errors?.[0]?.reason || '';
+      detail = errJson.error?.message || detail;
+    } catch (_) {}
+    lastErr = detail;
+    if (/quota/i.test(`${reason} ${detail}`)) {
+      cand.markExhausted();
+      console.warn(`[YouTube][${rt.guildId}] ${cand.label} hit quota during timeout — switching to backup!`);
+      continue;
+    }
     return { ok: false, error: detail };
   }
-  recordYoutubeWriteUnits(rt.guildId, 50);
-  return { ok: true };
+  return { ok: false, error: lastErr };
 }
 
 async function evaluateAutoMod(guildId, platform, author, messageText, messageId, isPrivileged = false, authorChannelId = '') {
@@ -1177,10 +1282,28 @@ async function evaluateAutoMod(guildId, platform, author, messageText, messageId
     addActivity(rt, 'mod', `Auto-Mod: ${violation}`, `${author} (${platform})`);
     if (platform === 'youtube') {
       if (shouldTimeout && authorChannelId) {
-        // Timeout automatically removes the user's chat messages (saves 50 units vs delete + timeout)
-        const tRes = await timeoutYouTubeUser(rt, authorChannelId, 300);
-        if (tRes.ok) addActivity(rt, 'mod', `Timed out ${author} (5 min)`, violation);
-        else addActivity(rt, 'error', `Timeout failed (${author})`, tRes.error);
+        const strikeKey = `yt:${authorChannelId}`;
+        const prevStrike = rt.spamStrikes.get(strikeKey);
+        const nowTs = Date.now();
+        const strikes = (prevStrike && nowTs - prevStrike.lastAt < 2 * 3600_000) ? prevStrike.count + 1 : 1;
+        rt.spamStrikes.set(strikeKey, { count: strikes, lastAt: nowTs });
+        if (rt.spamStrikes.size > 400) rt.spamStrikes.clear();
+
+        if (strikes === 1) {
+          // 1st offense: 10-second timeout + @mention warning
+          const tRes = await timeoutYouTubeUser(rt, authorChannelId, 10);
+          const cleanName = String(author || 'Viewer').replace(/^@+/, '');
+          await sendYouTubeChatMessage(rt, `@${cleanName} Don't spam! (10s timeout — next time 5 min timeout)`);
+          if (tRes.ok) addActivity(rt, 'mod', `Warned & timed out ${author} (10s)`, `${violation} (1st strike)`);
+          else addActivity(rt, 'error', `10s timeout failed (${author})`, tRes.error);
+        } else {
+          // 2nd+ offense: 5-minute (300s) timeout
+          const tRes = await timeoutYouTubeUser(rt, authorChannelId, 300);
+          const cleanName = String(author || 'Viewer').replace(/^@+/, '');
+          await sendYouTubeChatMessage(rt, `@${cleanName} Repeated spam — timed out for 5 minutes.`);
+          if (tRes.ok) addActivity(rt, 'mod', `Timed out ${author} (5 min)`, `${violation} (strike #${strikes})`);
+          else addActivity(rt, 'error', `5m timeout failed (${author})`, tRes.error);
+        }
       } else if (messageId) {
         const token = await getValidYoutubeAccessToken(guildId);
         if (token) {
@@ -1250,6 +1373,7 @@ async function initInnerTubeLiveChat(rt, videoId) {
     rt.platforms.youtube.itInitialized = false;
     rt.platforms.youtube.itFailCount = 0;
     console.log(`[YouTube][${rt.guildId}] Zero-Quota InnerTube live chat active for ${videoId}`);
+    pushSystemLog('system', discordClient.guilds.cache.get(rt.guildId)?.name || 'YouTube', 'Zero-Quota Live Chat Connected', `Video ${videoId} (0 API units)`);
     return true;
   } catch (err) {
     console.warn(`[YouTube][${rt.guildId}] InnerTube init failed:`, err.message);
@@ -1715,7 +1839,8 @@ function buildState() {
       .map((ch) => ({ id: ch.id, name: ch.name }));
 
     const serverYtConnected = Boolean(cfg.youtube.youtubeTokens?.access_token);
-    const effectiveYtConnected = serverYtConnected || Boolean(store.shared.youtubeTokens?.access_token);
+    const anyBackupConnected = (store.shared.youtubeBackupClients || []).some((b) => Boolean(b?.tokens?.access_token));
+    const effectiveYtConnected = serverYtConnected || Boolean(store.shared.youtubeTokens?.access_token) || anyBackupConnected;
 
     guilds.push({
       id: guild.id,
@@ -1799,11 +1924,22 @@ function buildState() {
     shared: {
       youtubeModConnected: Boolean(store.shared.youtubeTokens?.access_token),
       youtubeModChannel: store.shared.youtubeTokens?.channelTitle || '',
+      youtubeExhaustedToday: store.shared.youtubeExhaustedDay === getQuotaDayKey(),
       hasYoutubeApiKey: Boolean(SHARED_YOUTUBE_API_KEY),
       youtubeClientId: store.shared.youtubeClientId || '',
       kickClientId: store.shared.kickClientId || '',
+      youtubeBackupClients: (store.shared.youtubeBackupClients || []).map((b) => ({
+        id: b.id,
+        label: b.label || 'Backup Project',
+        clientId: b.clientId || '',
+        hasSecret: Boolean(b.clientSecret),
+        connected: Boolean(b.tokens?.access_token),
+        channelTitle: b.tokens?.channelTitle || '',
+        exhaustedToday: b.exhaustedDay === getQuotaDayKey(),
+      })),
     },
     guilds,
+    logs: SYSTEM_LOGS,
   };
 }
 
@@ -2093,16 +2229,59 @@ app.get('/api/servers/:guildId/session/:id/csv', requireAuth, (req, res) => {
   res.send(buildCsvFromAlerts(alerts));
 });
 
+app.post('/api/oauth/backup-clients', requireAuth, (req, res) => {
+  const b = req.body || {};
+  const clientId = String(b.clientId || '').trim();
+  const clientSecret = String(b.clientSecret || '').trim();
+  const label = String(b.label || '').trim() || `Backup Project ${(store.shared.youtubeBackupClients?.length || 0) + 1}`;
+  if (!clientId) return res.status(400).json({ ok: false, error: 'Client ID is required' });
+  if (!Array.isArray(store.shared.youtubeBackupClients)) store.shared.youtubeBackupClients = [];
+  const existing = b.id ? store.shared.youtubeBackupClients.find((x) => x.id === b.id) : null;
+  if (existing) {
+    existing.label = label;
+    existing.clientId = clientId;
+    if (clientSecret) existing.clientSecret = clientSecret;
+    existing.exhaustedDay = '';
+  } else {
+    if (!clientSecret) return res.status(400).json({ ok: false, error: 'Client Secret is required for a new backup project' });
+    store.shared.youtubeBackupClients.push({
+      id: `bk_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      label,
+      clientId,
+      clientSecret,
+      tokens: null,
+      exhaustedDay: '',
+    });
+  }
+  schedulePersist();
+  broadcastState();
+  res.json({ ok: true, data: buildState() });
+});
+
+app.post('/api/oauth/backup-clients/delete', requireAuth, (req, res) => {
+  const id = String(req.body?.id || '').trim();
+  store.shared.youtubeBackupClients = (store.shared.youtubeBackupClients || []).filter((x) => x.id !== id);
+  schedulePersist();
+  broadcastState();
+  res.json({ ok: true, data: buildState() });
+});
+
 app.post('/api/oauth/disconnect', requireAuth, (req, res) => {
   const platform = String(req.body?.platform || 'youtube').toLowerCase();
   const scope = String(req.body?.scope || 'server').toLowerCase();
   const guildId = String(req.body?.guildId || '').trim();
+  const backupId = String(req.body?.backupId || '').trim();
   if (platform === 'youtube') {
-    if (scope === 'shared' || !guildId) {
+    if (scope === 'backup' && backupId) {
+      const bk = (store.shared.youtubeBackupClients || []).find((x) => x.id === backupId);
+      if (bk) { bk.tokens = null; bk.exhaustedDay = ''; }
+    } else if (scope === 'shared' || !guildId) {
       store.shared.youtubeTokens = null;
+      store.shared.youtubeExhaustedDay = '';
     } else {
       const cfg = ensureServerConfig(guildId);
       cfg.youtube.youtubeTokens = null;
+      cfg.youtube.exhaustedDay = '';
       addActivity(getRuntime(guildId), 'system', 'YouTube Mod signed out', 'Server YouTube account disconnected');
     }
   } else if (platform === 'kick' && guildId) {
@@ -2111,6 +2290,12 @@ app.post('/api/oauth/disconnect', requireAuth, (req, res) => {
     addActivity(getRuntime(guildId), 'system', 'Kick Mod signed out', 'Server Kick account disconnected');
   }
   schedulePersist();
+  broadcastState();
+  res.json({ ok: true, data: buildState() });
+});
+
+app.post('/api/logs/clear', requireAuth, (_req, res) => {
+  SYSTEM_LOGS.length = 0;
   broadcastState();
   res.json({ ok: true, data: buildState() });
 });
@@ -2137,9 +2322,15 @@ function verifyOAuthState(token, expectedKind) {
 
 app.get('/auth/youtube', requireAuth, (req, res) => {
   const guildId = String(req.query.guildId || '').trim();
-  const creds = getEffectiveYoutubeOAuthCreds(guildId);
+  const backupId = String(req.query.backupId || '').trim();
+  let creds = getEffectiveYoutubeOAuthCreds(guildId);
+  if (backupId) {
+    const bk = (store.shared.youtubeBackupClients || []).find((x) => x.id === backupId);
+    if (!bk || !bk.clientId || !bk.clientSecret) return res.status(400).send('Backup YouTube Client not found or missing secret.');
+    creds = { clientId: bk.clientId, clientSecret: bk.clientSecret };
+  }
   if (!creds.clientId || !creds.clientSecret) return res.status(400).send('Save your YouTube Client ID & Secret first.');
-  const state = signOAuthState({ kind: 'youtube', guildId });
+  const state = signOAuthState({ kind: 'youtube', guildId, backupId });
   const redirectUri = `${getBaseUrl(req)}/auth/youtube/callback`;
   const ytScopes = 'https://www.googleapis.com/auth/youtube https://www.googleapis.com/auth/youtube.force-ssl';
   res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(creds.clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent(ytScopes)}&access_type=offline&prompt=${encodeURIComponent('consent select_account')}&state=${encodeURIComponent(state)}`);
@@ -2150,7 +2341,12 @@ app.get('/auth/youtube/callback', async (req, res) => {
   const st = verifyOAuthState(String(state || ''), 'youtube');
   if (!code || !st) return res.status(400).send('Invalid or expired YouTube OAuth state. Please close this tab and click Connect YouTube Mod again.');
   try {
-    const creds = getEffectiveYoutubeOAuthCreds(st.guildId);
+    let creds = getEffectiveYoutubeOAuthCreds(st.guildId);
+    const bkObj = st.backupId ? (store.shared.youtubeBackupClients || []).find((x) => x.id === st.backupId) : null;
+    if (st.backupId) {
+      if (!bkObj) return res.status(400).send('Backup YouTube Client no longer exists.');
+      creds = { clientId: bkObj.clientId, clientSecret: bkObj.clientSecret };
+    }
     const tRes = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       body: new URLSearchParams({
@@ -2192,11 +2388,16 @@ app.get('/auth/youtube/callback', async (req, res) => {
       channelTitle,
       channelId,
     };
-    if (st.guildId) {
+    if (bkObj) {
+      bkObj.tokens = { ...tokenObj, refresh_token: tokenObj.refresh_token || bkObj.tokens?.refresh_token || '' };
+      bkObj.exhaustedDay = '';
+    } else if (st.guildId) {
       const cfg = ensureServerConfig(st.guildId);
       cfg.youtube.youtubeTokens = { ...tokenObj, refresh_token: tokenObj.refresh_token || cfg.youtube.youtubeTokens?.refresh_token || '' };
+      cfg.youtube.exhaustedDay = '';
     } else {
       store.shared.youtubeTokens = { ...tokenObj, refresh_token: tokenObj.refresh_token || store.shared.youtubeTokens?.refresh_token || '' };
+      store.shared.youtubeExhaustedDay = '';
     }
     schedulePersist();
     broadcastState();
