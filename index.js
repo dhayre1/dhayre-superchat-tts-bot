@@ -563,6 +563,11 @@ function getRuntime(guildId) {
           lastApiSearchAt: 0,
           lastLiveCheckAt: 0,
           lastVcRetryAt: 0,
+          itApiKey: null,
+          itContinuation: null,
+          itClientVersion: '2.20261201.01.00',
+          itInitialized: false,
+          itFailCount: 0,
           seenIds: new Set(),
         },
         kick: { status: 'offline', message: 'Not connected', ws: null, pingTimer: null, reconnectTimer: null },
@@ -803,8 +808,27 @@ async function endServerSession(guildId) {
 // ============================================================================
 // PER-SERVER OAUTH & LIVE CHAT RESOLUTION + POSTING
 // ============================================================================
+const EXHAUSTED_API_KEYS = new Map(); // apiKey -> timestamp when marked quotaExceeded
+
+function getYoutubeApiKeyPool(cfg) {
+  const raw = [cfg?.youtube?.apiKey || '', SHARED_YOUTUBE_API_KEY || ''].filter(Boolean).join(',');
+  const list = raw.split(/[,\r\n\s]+/).map((k) => k.trim()).filter(Boolean);
+  return [...new Set(list)];
+}
+
 function getEffectiveYoutubeApiKey(cfg) {
-  return (cfg.youtube.apiKey || SHARED_YOUTUBE_API_KEY || '').trim();
+  const pool = getYoutubeApiKeyPool(cfg);
+  if (!pool.length) return '';
+  const now = Date.now();
+  // Prefer a key not marked exhausted within the last 3 hours
+  const fresh = pool.find((k) => now - (EXHAUSTED_API_KEYS.get(k) || 0) > 3 * 3600_000);
+  return fresh || pool[0];
+}
+
+function markApiKeyQuotaExceeded(apiKey) {
+  if (!apiKey) return;
+  EXHAUSTED_API_KEYS.set(apiKey, Date.now());
+  console.warn(`[YouTube] API key ...${apiKey.slice(-6)} hit quota — rotating to next key if available`);
 }
 
 function getEffectiveYoutubeOAuthCreds(guildId) {
@@ -879,7 +903,7 @@ async function resolveActiveLiveChat(guildId, forceApiFallback = false) {
     videoId = await detectLiveVideoIdZeroQuota(cfg.youtube.channelId);
     if (!videoId) {
       const now = Date.now();
-      const canUseApiSearch = forceApiFallback || (now - (rt.platforms.youtube.lastApiSearchAt || 0) > 60_000);
+      const canUseApiSearch = forceApiFallback || (now - (rt.platforms.youtube.lastApiSearchAt || 0) > 120_000);
       if (canUseApiSearch) {
         rt.platforms.youtube.lastApiSearchAt = now;
         const apiRes = await detectLiveVideoIdViaApi(cfg.youtube.channelId, apiKey, accessToken);
@@ -905,6 +929,7 @@ async function resolveActiveLiveChat(guildId, forceApiFallback = false) {
   const vData = await vRes.json();
   if (vData.error) {
     const errMsg = vData.error.message || `HTTP ${vRes.status}`;
+    if (/quota/i.test(errMsg)) markApiKeyQuotaExceeded(apiKey);
     console.warn(`[YouTube][${guildId}] videos.list error:`, errMsg);
     return { ok: false, error: `YouTube API error: ${errMsg}` };
   }
@@ -1154,8 +1179,161 @@ function stopYoutubePoller(rt) {
   rt.platforms.youtube.liveChatId = null;
   rt.platforms.youtube.activeVideoId = null;
   rt.platforms.youtube.nextPageToken = null;
+  rt.platforms.youtube.itApiKey = null;
+  rt.platforms.youtube.itContinuation = null;
+  rt.platforms.youtube.itInitialized = false;
+  rt.platforms.youtube.itFailCount = 0;
   rt.platforms.youtube.status = 'offline';
   rt.platforms.youtube.message = 'Offline';
+}
+
+// ============================================================================
+// ZERO-QUOTA INNERTUBE LIVE CHAT READER (UNLIMITED 10h+ STREAMS x 4+ CHANNELS)
+// ============================================================================
+function extractRunsText(runsObj) {
+  if (!runsObj) return '';
+  if (typeof runsObj.simpleText === 'string') return runsObj.simpleText;
+  if (Array.isArray(runsObj.runs)) {
+    return runsObj.runs.map((r) => r.text || r.emoji?.shortcuts?.[0] || '').join('');
+  }
+  return '';
+}
+
+function parseAmountNumber(str) {
+  const cleaned = String(str || '').replace(/[^0-9.]/g, '');
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+async function initInnerTubeLiveChat(rt, videoId) {
+  try {
+    const res = await fetch(`https://www.youtube.com/live_chat?is_popout=1&v=${encodeURIComponent(videoId)}`, {
+      headers: YT_FETCH_HEADERS,
+      redirect: 'follow',
+    });
+    if (!res.ok) return false;
+    const html = await res.text();
+    const keyM = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/);
+    const verM = html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/);
+    const contM = html.match(/"continuation":"([^"]{20,})"/);
+    if (!keyM || !contM) return false;
+    rt.platforms.youtube.itApiKey = keyM[1];
+    rt.platforms.youtube.itClientVersion = verM ? verM[1] : '2.20261201.01.00';
+    rt.platforms.youtube.itContinuation = contM[1];
+    rt.platforms.youtube.itInitialized = false;
+    rt.platforms.youtube.itFailCount = 0;
+    console.log(`[YouTube][${rt.guildId}] Zero-Quota InnerTube live chat active for ${videoId}`);
+    return true;
+  } catch (err) {
+    console.warn(`[YouTube][${rt.guildId}] InnerTube init failed:`, err.message);
+    return false;
+  }
+}
+
+async function pollInnerTubeOnce(guildId, rt) {
+  const yt = rt.platforms.youtube;
+  if (!yt.itApiKey || !yt.itContinuation) return { ok: false };
+  const res = await fetch(`https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?key=${encodeURIComponent(yt.itApiKey)}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': BROWSER_UA,
+      Origin: 'https://www.youtube.com',
+      Referer: `https://www.youtube.com/live_chat?v=${yt.activeVideoId}`,
+    },
+    body: JSON.stringify({
+      context: { client: { clientName: 'WEB', clientVersion: yt.itClientVersion || '2.20261201.01.00', hl: 'en', gl: 'IN' } },
+      continuation: yt.itContinuation,
+    }),
+  });
+  if (!res.ok) return { ok: false };
+  const data = await res.json();
+  const contRoot = data?.continuationContents?.liveChatContinuation;
+  if (!contRoot) return { ok: false, ended: true };
+
+  const conts = contRoot.continuations || [];
+  let nextCont = null;
+  let timeoutMs = 2000;
+  for (const c of conts) {
+    const d = c.invalidationContinuationData || c.timedContinuationData || c.reloadContinuationData;
+    if (d?.continuation) {
+      nextCont = d.continuation;
+      if (d.timeoutMs) timeoutMs = Number(d.timeoutMs);
+      break;
+    }
+  }
+  if (!nextCont) return { ok: false, ended: true };
+  yt.itContinuation = nextCont;
+
+  const firstPoll = !yt.itInitialized;
+  yt.itInitialized = true;
+
+  const actions = Array.isArray(contRoot.actions) ? contRoot.actions : [];
+  if (!firstPoll) {
+    for (const act of actions) {
+      const item = act?.addChatItemAction?.item;
+      if (!item) continue;
+      if (item.liveChatPaidMessageRenderer) {
+        const r = item.liveChatPaidMessageRenderer;
+        const id = r.id || `sc_${Date.now()}_${Math.random()}`;
+        if (yt.seenIds.has(id)) continue;
+        yt.seenIds.add(id);
+        const amountText = extractRunsText(r.purchaseAmountText);
+        await triggerServerAlert(guildId, {
+          platform: 'youtube',
+          type: 'superchat',
+          author: extractRunsText(r.authorName) || 'Viewer',
+          amount: parseAmountNumber(amountText),
+          currency: 'INR',
+          amountText,
+          message: extractRunsText(r.message),
+        });
+      } else if (item.liveChatPaidStickerRenderer) {
+        const r = item.liveChatPaidStickerRenderer;
+        const id = r.id || `st_${Date.now()}_${Math.random()}`;
+        if (yt.seenIds.has(id)) continue;
+        yt.seenIds.add(id);
+        const amountText = extractRunsText(r.purchaseAmountText);
+        await triggerServerAlert(guildId, {
+          platform: 'youtube',
+          type: 'superchat',
+          author: extractRunsText(r.authorName) || 'Viewer',
+          amount: parseAmountNumber(amountText),
+          currency: 'INR',
+          amountText,
+          message: 'Sent a Super Sticker!',
+        });
+      } else if (item.liveChatMembershipItemRenderer) {
+        const r = item.liveChatMembershipItemRenderer;
+        const id = r.id || `mem_${Date.now()}_${Math.random()}`;
+        if (yt.seenIds.has(id)) continue;
+        yt.seenIds.add(id);
+        await triggerServerAlert(guildId, {
+          platform: 'youtube',
+          type: 'membership',
+          author: extractRunsText(r.authorName) || 'Member',
+          amount: 0,
+          amountText: 'New Member',
+          message: extractRunsText(r.message) || extractRunsText(r.headerSubtext) || 'Joined Channel Membership!',
+        });
+      } else if (item.liveChatTextMessageRenderer) {
+        const r = item.liveChatTextMessageRenderer;
+        const id = r.id || `txt_${Date.now()}_${Math.random()}`;
+        if (yt.seenIds.has(id)) continue;
+        yt.seenIds.add(id);
+        const author = extractRunsText(r.authorName) || 'Viewer';
+        const text = extractRunsText(r.message);
+        const badges = Array.isArray(r.authorBadges) ? r.authorBadges : [];
+        const isPriv = badges.some((b) => {
+          const icon = b?.liveChatAuthorBadgeRenderer?.icon?.iconType || '';
+          return icon === 'OWNER' || icon === 'MODERATOR';
+        });
+        await evaluateAutoMod(guildId, 'youtube', author, text, id, isPriv, r.authorExternalChannelId || '');
+      }
+      if (yt.seenIds.size > 500) yt.seenIds.clear();
+    }
+  }
+  return { ok: true, delay: Math.max(1500, Math.min(timeoutMs || 2000, 3500)) };
 }
 
 async function handleYoutubeStreamEnded(guildId, reasonMsg = 'Off Stream — stream ended (auto-watching)') {
@@ -1165,6 +1343,10 @@ async function handleYoutubeStreamEnded(guildId, reasonMsg = 'Off Stream — str
   rt.platforms.youtube.liveChatId = null;
   rt.platforms.youtube.activeVideoId = null;
   rt.platforms.youtube.nextPageToken = null;
+  rt.platforms.youtube.itApiKey = null;
+  rt.platforms.youtube.itContinuation = null;
+  rt.platforms.youtube.itInitialized = false;
+  rt.platforms.youtube.itFailCount = 0;
   rt.platforms.youtube.status = 'offline';
   rt.platforms.youtube.message = reasonMsg;
   if (endedVid && cfg.youtube.liveVideoId && extractYouTubeVideoId(cfg.youtube.liveVideoId) === endedVid) {
@@ -1213,7 +1395,7 @@ async function pollYoutubeForGuild(guildId, forceApiFallback = false) {
     const headers = (!apiKey && accessToken) ? { Authorization: `Bearer ${accessToken}` } : {};
 
     // Every 45s verify broadcast hasn't ended (catches streams that end before chat closes)
-    if (rt.platforms.youtube.activeVideoId && Date.now() - (rt.platforms.youtube.lastLiveCheckAt || 0) > 45_000) {
+    if (rt.platforms.youtube.activeVideoId && Date.now() - (rt.platforms.youtube.lastLiveCheckAt || 0) > 90_000) {
       rt.platforms.youtube.lastLiveCheckAt = Date.now();
       try {
         const vCheckUrl = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet&id=${encodeURIComponent(rt.platforms.youtube.activeVideoId)}${keyParam}`;
@@ -1231,6 +1413,28 @@ async function pollYoutubeForGuild(guildId, forceApiFallback = false) {
       } catch (_) {}
     }
 
+    // Primary: Zero-Quota InnerTube live chat reader (0 API units, runs 10h+ on 4+ channels!)
+    if (!rt.platforms.youtube.itContinuation && rt.platforms.youtube.itFailCount < 3 && rt.platforms.youtube.activeVideoId) {
+      const okInit = await initInnerTubeLiveChat(rt, rt.platforms.youtube.activeVideoId);
+      if (!okInit) rt.platforms.youtube.itFailCount += 1;
+    }
+    if (rt.platforms.youtube.itContinuation) {
+      const itRes = await pollInnerTubeOnce(guildId, rt);
+      if (itRes.ok) {
+        rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId, false), itRes.delay || 2000);
+        return;
+      }
+      if (itRes.ended) {
+        // Confirm stream actually ended before disconnecting
+        rt.platforms.youtube.lastLiveCheckAt = 0;
+        rt.platforms.youtube.itContinuation = null;
+      } else {
+        rt.platforms.youtube.itContinuation = null;
+        rt.platforms.youtube.itFailCount += 1;
+      }
+    }
+
+    // Fallback: Official YouTube Data API liveChatMessages.list (quota-safe 5s+ interval)
     const pageParam = rt.platforms.youtube.nextPageToken ? `&pageToken=${encodeURIComponent(rt.platforms.youtube.nextPageToken)}` : '';
     const chatUrl = `https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=${encodeURIComponent(rt.platforms.youtube.liveChatId)}&part=snippet,authorDetails${keyParam}${pageParam}`;
     const cRes = await fetch(chatUrl, { headers });
@@ -1239,6 +1443,7 @@ async function pollYoutubeForGuild(guildId, forceApiFallback = false) {
     if (cData.error) {
       const msg = cData.error.message || `HTTP ${cRes.status}`;
       const reason = cData.error.errors?.[0]?.reason || '';
+      if (/quota/i.test(`${reason} ${msg}`)) markApiKeyQuotaExceeded(apiKey);
       console.warn(`[YouTube][${guildId}] liveChat.messages error:`, msg, reason);
       const ended = /liveChatEnded|notFound|disabled|no longer live|ended|offline/i.test(`${reason} ${msg}`);
       if (ended) {
@@ -1307,7 +1512,7 @@ async function pollYoutubeForGuild(guildId, forceApiFallback = false) {
       }
     }
 
-    const delay = Math.max(1500, Math.min(Number(cData.pollingIntervalMillis || 2000), 3500));
+    const delay = Math.max(5000, Math.min(Number(cData.pollingIntervalMillis || 5500), 10000));
     rt.platforms.youtube.pollTimer = setTimeout(() => pollYoutubeForGuild(guildId, false), delay);
   } catch (err) {
     console.warn(`[YouTube][${guildId}] poll exception:`, err.message);
