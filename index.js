@@ -831,6 +831,30 @@ function markApiKeyQuotaExceeded(apiKey) {
   console.warn(`[YouTube] API key ...${apiKey.slice(-6)} hit quota — rotating to next key if available`);
 }
 
+// Tracks daily YouTube write units (50u per chat reply / delete / timeout) per OAuth bucket
+const DAILY_WRITE_UNITS = new Map(); // bucketKey -> { day, units }
+function getQuotaDayKey() {
+  // YouTube resets at midnight Pacific Time (UTC-8)
+  return new Date(Date.now() - 8 * 3600_000).toISOString().slice(0, 10);
+}
+function getWriteBucketKey(guildId) {
+  const cfg = ensureServerConfig(guildId);
+  return cfg.youtube.youtubeTokens?.access_token ? `guild:${guildId}` : 'shared';
+}
+function recordYoutubeWriteUnits(guildId, units = 50) {
+  const key = getWriteBucketKey(guildId);
+  const day = getQuotaDayKey();
+  const cur = DAILY_WRITE_UNITS.get(key);
+  if (!cur || cur.day !== day) DAILY_WRITE_UNITS.set(key, { day, units });
+  else cur.units += units;
+}
+function getDailyYoutubeWriteUnits(guildId) {
+  const key = getWriteBucketKey(guildId);
+  const day = getQuotaDayKey();
+  const cur = DAILY_WRITE_UNITS.get(key);
+  return cur && cur.day === day ? cur.units : 0;
+}
+
 function getEffectiveYoutubeOAuthCreds(guildId) {
   const cfg = guildId ? ensureServerConfig(guildId) : null;
   if (cfg?.youtube?.clientId && cfg?.youtube?.clientSecret) {
@@ -903,7 +927,7 @@ async function resolveActiveLiveChat(guildId, forceApiFallback = false) {
     videoId = await detectLiveVideoIdZeroQuota(cfg.youtube.channelId);
     if (!videoId) {
       const now = Date.now();
-      const canUseApiSearch = forceApiFallback || (now - (rt.platforms.youtube.lastApiSearchAt || 0) > 120_000);
+      const canUseApiSearch = forceApiFallback || (now - (rt.platforms.youtube.lastApiSearchAt || 0) > 300_000);
       if (canUseApiSearch) {
         rt.platforms.youtube.lastApiSearchAt = now;
         const apiRes = await detectLiveVideoIdViaApi(cfg.youtube.channelId, apiKey, accessToken);
@@ -990,6 +1014,7 @@ async function sendYouTubeChatMessage(rt, text) {
     console.warn(`[YouTube][${rt.guildId}] sendChat failed:`, detail);
     return { ok: false, error: detail };
   }
+  recordYoutubeWriteUnits(rt.guildId, 50);
   return { ok: true };
 }
 
@@ -1096,6 +1121,7 @@ async function timeoutYouTubeUser(rt, authorChannelId, durationSeconds = 300) {
     try { detail = (await res.json()).error?.message || detail; } catch (_) {}
     return { ok: false, error: detail };
   }
+  recordYoutubeWriteUnits(rt.guildId, 50);
   return { ok: true };
 }
 
@@ -1113,7 +1139,7 @@ async function evaluateAutoMod(guildId, platform, author, messageText, messageId
       if (!trig || !reply) continue;
       if (lower === trig || lower.startsWith(`${trig} `)) {
         const cdKey = `${platform}:${trig}`;
-        if (Date.now() - (rt.commandCooldowns.get(cdKey) || 0) < 1500) return;
+        if (Date.now() - (rt.commandCooldowns.get(cdKey) || 0) < 5000) return;
         rt.commandCooldowns.set(cdKey, Date.now());
         const sendPromise = platform === 'youtube' ? sendYouTubeChatMessage(rt, reply) : sendKickChatMessage(guildId, reply);
         sendPromise.then((res) => {
@@ -1150,19 +1176,20 @@ async function evaluateAutoMod(guildId, platform, author, messageText, messageId
   if (violation) {
     addActivity(rt, 'mod', `Auto-Mod: ${violation}`, `${author} (${platform})`);
     if (platform === 'youtube') {
-      if (messageId) {
+      if (shouldTimeout && authorChannelId) {
+        // Timeout automatically removes the user's chat messages (saves 50 units vs delete + timeout)
+        const tRes = await timeoutYouTubeUser(rt, authorChannelId, 300);
+        if (tRes.ok) addActivity(rt, 'mod', `Timed out ${author} (5 min)`, violation);
+        else addActivity(rt, 'error', `Timeout failed (${author})`, tRes.error);
+      } else if (messageId) {
         const token = await getValidYoutubeAccessToken(guildId);
         if (token) {
+          recordYoutubeWriteUnits(guildId, 50);
           fetch(`https://www.googleapis.com/youtube/v3/liveChat/messages?id=${encodeURIComponent(messageId)}`, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${token}` },
           }).catch(() => {});
         }
-      }
-      if (shouldTimeout && authorChannelId) {
-        const tRes = await timeoutYouTubeUser(rt, authorChannelId, 300);
-        if (tRes.ok) addActivity(rt, 'mod', `Timed out ${author} (5 min)`, violation);
-        else addActivity(rt, 'error', `Timeout failed (${author})`, tRes.error);
       }
     }
   }
@@ -1395,7 +1422,7 @@ async function pollYoutubeForGuild(guildId, forceApiFallback = false) {
     const headers = (!apiKey && accessToken) ? { Authorization: `Bearer ${accessToken}` } : {};
 
     // Every 45s verify broadcast hasn't ended (catches streams that end before chat closes)
-    if (rt.platforms.youtube.activeVideoId && Date.now() - (rt.platforms.youtube.lastLiveCheckAt || 0) > 90_000) {
+    if (rt.platforms.youtube.activeVideoId && Date.now() - (rt.platforms.youtube.lastLiveCheckAt || 0) > 300_000) {
       rt.platforms.youtube.lastLiveCheckAt = Date.now();
       try {
         const vCheckUrl = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet&id=${encodeURIComponent(rt.platforms.youtube.activeVideoId)}${keyParam}`;
@@ -1616,7 +1643,8 @@ function syncAutoCommentTimer(guildId) {
     if (!msgs.length) return;
     const msg = msgs[rt.autoCommentIdx % msgs.length];
     rt.autoCommentIdx += 1;
-    const ytRes = ytLive ? await sendYouTubeChatMessage(rt, msg) : { ok: false };
+    const ytWriteUsed = getDailyYoutubeWriteUnits(guildId);
+    const ytRes = (ytLive && ytWriteUsed < 6500) ? await sendYouTubeChatMessage(rt, msg) : { ok: false };
     const kickRes = kickLive ? await sendKickChatMessage(guildId, msg) : { ok: false };
     if (ytRes.ok || kickRes.ok) addActivity(rt, 'mod', 'Auto-comment posted', msg);
   }, intervalMs);
