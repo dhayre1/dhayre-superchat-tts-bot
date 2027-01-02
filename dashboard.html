@@ -96,6 +96,7 @@
       <button onclick="openTab('audio', this)">Voice &amp; SFX</button>
       <button onclick="openTab('mod', this)">!Commands &amp; Mod</button>
       <button onclick="openTab('earnings', this)">Earnings &amp; Backup</button>
+      <button onclick="openTab('logs', this)">Logs</button>
     </nav>
 
     <main>
@@ -327,6 +328,21 @@
             </div>
           </div>
 
+          <div class="card">
+            <h3>Backup YouTube Mod Projects (Auto-Failover Pool)</h3>
+            <p class="muted" style="margin:0 0 10px;">Add 3–4 separate Google Cloud projects (+10,000 units/day each). If one hits daily quota, the bot automatically switches to the next connected backup until the first resets at 1:30 PM IST.</p>
+            <div id="backup-clients-list" style="margin-bottom:12px;"></div>
+            <div class="row">
+              <div><label>Backup Name</label><input id="bk-label" placeholder="e.g. Backup Project 2" /></div>
+              <div><label>Google OAuth Client ID</label><input id="bk-client-id" placeholder="xxxx.apps.googleusercontent.com" /></div>
+            </div>
+            <label>Google OAuth Client Secret</label>
+            <div class="flex">
+              <input id="bk-client-secret" type="password" style="flex:1;min-width:200px;" placeholder="GOCSPX-..." />
+              <button class="success" onclick="addBackupClient()">+ Add Backup Project</button>
+            </div>
+          </div>
+
           <details>
             <summary>Shared OAuth Credentials (Used by all servers unless overridden)</summary>
             <div class="row">
@@ -366,6 +382,28 @@
             </div>
           </div>
         </section>
+
+        <!-- TAB 6: LIVE BOT LOGS -->
+        <section id="tab-logs" class="tab">
+          <div class="card">
+            <div class="flex" style="justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <div>
+                <h3 style="margin-bottom:2px;">All Bot Action Logs</h3>
+                <div class="muted" id="logs-count-label">0 events recorded</div>
+              </div>
+              <button class="secondary" onclick="clearSystemLogs()">Clear Logs</button>
+            </div>
+            <div class="flex" style="margin-bottom:10px;gap:6px;flex-wrap:wrap;">
+              <button class="secondary" onclick="setLogFilter('all')">All</button>
+              <button class="secondary" onclick="setLogFilter('mod')">Mod &amp; Timeouts</button>
+              <button class="secondary" onclick="setLogFilter('tts')">TTS &amp; Alerts</button>
+              <button class="secondary" onclick="setLogFilter('system')">System &amp; VC</button>
+              <button class="secondary" onclick="setLogFilter('error')">Errors</button>
+              <input id="log-search" placeholder="Search logs..." style="flex:1;min-width:150px;" oninput="renderSystemLogs()" />
+            </div>
+            <div id="system-logs-list" style="max-height:520px;overflow-y:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;"></div>
+          </div>
+        </section>
       </div>
     </main>
   </div>
@@ -390,6 +428,7 @@
     let authToken = localStorage.getItem(TOKEN_KEY) || '';
     let activeGuildId = localStorage.getItem(GUILD_KEY) || '';
     let lastState = null;
+    let activeLogFilter = 'all';
     let sse = null;
     let draftCommands = [];
 
@@ -647,6 +686,27 @@
         kOut.classList.add('hidden');
       }
 
+      // Render Backup YouTube OAuth Pool
+      const bkList = Array.isArray(data.shared?.youtubeBackupClients) ? data.shared.youtubeBackupClients : [];
+      const bkEl = document.getElementById('backup-clients-list');
+      renderSystemLogs();
+      if (bkEl) {
+        bkEl.innerHTML = bkList.length ? bkList.map((b, i) => {
+          const badge = b.exhaustedToday
+            ? '<span class="pill" style="background:#7f1d1d;color:#fecaca;">Quota Full — Resting</span>'
+            : (b.connected
+              ? `<span class="pill live">Ready: ${escapeHtml(b.channelTitle || 'Connected')}</span>`
+              : '<span class="pill">Not signed in</span>');
+          const authBtn = b.connected
+            ? `<button class="secondary" onclick="startBackupYouTubeOAuth('${b.id}')">Switch</button><button class="danger" onclick="signOutBackupOAuth('${b.id}')">Sign Out</button>`
+            : `<button class="success" onclick="startBackupYouTubeOAuth('${b.id}')">Connect Mod</button>`;
+          return `<div class="feed-item flex" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div><strong>#${i + 1} ${escapeHtml(b.label)}</strong> <div class="muted" style="font-size:11px;">${escapeHtml((b.clientId || '').slice(0, 26))}…</div></div>
+            <div class="flex" style="align-items:center;">${badge}${authBtn}<button class="secondary" onclick="deleteBackupClient('${b.id}')">Remove</button></div>
+          </div>`;
+        }).join('') : '<div class="muted">No backup projects added yet. Add separate Google Cloud projects below for automatic quota failover.</div>';
+      }
+
       const feed = g.activity || [];
       document.getElementById('activity-feed').innerHTML = feed.length
         ? feed.slice(0, 20).map((a) => `<div class="feed-item ${escapeHtml(a.type || 'system')}"><strong>${escapeHtml(a.title)}</strong>${a.detail ? `<div class="muted">${escapeHtml(a.detail)}</div>` : ''}</div>`).join('')
@@ -853,6 +913,77 @@
       const g = (lastState?.guilds || []).find((x) => x.id === activeGuildId);
       const scope = g?.config?.youtube?.hasOwnYoutubeMod ? 'server' : 'shared';
       await signOutOAuth('youtube', scope);
+    }
+    function startBackupYouTubeOAuth(backupId) {
+      window.open(`/auth/youtube?token=${encodeURIComponent(authToken)}&backupId=${encodeURIComponent(backupId)}`, '_blank', 'noopener');
+    }
+    async function signOutBackupOAuth(backupId) {
+      try {
+        const res = await apiFetch('/api/oauth/disconnect', { method: 'POST', body: JSON.stringify({ platform: 'youtube', scope: 'backup', backupId }) });
+        if (res.data) applyState(res.data, false);
+        showToast('Backup project signed out');
+      } catch (err) { showToast(err.message); }
+    }
+    async function addBackupClient() {
+      const label = document.getElementById('bk-label').value.trim();
+      const clientId = document.getElementById('bk-client-id').value.trim();
+      const clientSecret = document.getElementById('bk-client-secret').value.trim();
+      if (!clientId || !clientSecret) return showToast('Enter both Client ID and Client Secret');
+      try {
+        const res = await apiFetch('/api/oauth/backup-clients', { method: 'POST', body: JSON.stringify({ label, clientId, clientSecret }) });
+        if (res.data) applyState(res.data, false);
+        document.getElementById('bk-label').value = '';
+        document.getElementById('bk-client-id').value = '';
+        document.getElementById('bk-client-secret').value = '';
+        showToast('Backup project saved — tap Connect Mod to sign in');
+      } catch (err) { showToast(err.message); }
+    }
+    async function deleteBackupClient(id) {
+      try {
+        const res = await apiFetch('/api/oauth/backup-clients/delete', { method: 'POST', body: JSON.stringify({ id }) });
+        if (res.data) applyState(res.data, false);
+        showToast('Backup project removed');
+      } catch (err) { showToast(err.message); }
+    }
+    function setLogFilter(f) {
+      activeLogFilter = f;
+      renderSystemLogs();
+    }
+    function renderSystemLogs() {
+      const box = document.getElementById('system-logs-list');
+      const cnt = document.getElementById('logs-count-label');
+      if (!box) return;
+      const all = Array.isArray(lastState?.logs) ? lastState.logs : [];
+      const q = (document.getElementById('log-search')?.value || '').trim().toLowerCase();
+      const filtered = all.filter((l) => {
+        const lv = (l.level || 'system').toLowerCase();
+        if (activeLogFilter === 'mod' && lv !== 'mod') return false;
+        if (activeLogFilter === 'tts' && lv !== 'superchat' && lv !== 'membership' && lv !== 'kick' && lv !== 'tts') return false;
+        if (activeLogFilter === 'system' && lv !== 'system') return false;
+        if (activeLogFilter === 'error' && lv !== 'error') return false;
+        if (q && !`${l.scope} ${l.title} ${l.detail}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      if (cnt) cnt.textContent = `Showing ${filtered.length} of ${all.length} recent bot events`;
+      box.innerHTML = filtered.length ? filtered.map((l) => {
+        const t = l.ts ? new Date(l.ts).toLocaleTimeString([], { hour12: true, hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+        const lv = (l.level || 'system').toLowerCase();
+        const cls = lv === 'error' ? 'error' : (lv === 'mod' ? 'mod' : (lv === 'superchat' || lv === 'membership' ? 'superchat' : 'system'));
+        return `<div class="feed-item ${cls}" style="padding:8px 10px;margin-bottom:6px;">
+          <div class="flex" style="justify-content:space-between;gap:8px;">
+            <span><strong>[${escapeHtml(l.scope || 'Bot')}]</strong> ${escapeHtml(l.title || '')}</span>
+            <span class="muted" style="white-space:nowrap;">${escapeHtml(t)}</span>
+          </div>
+          ${l.detail ? `<div class="muted" style="margin-top:2px;word-break:break-word;">${escapeHtml(l.detail)}</div>` : ''}
+        </div>`;
+      }).join('') : '<div class="muted">No matching log events yet.</div>';
+    }
+    async function clearSystemLogs() {
+      try {
+        const res = await apiFetch('/api/logs/clear', { method: 'POST', body: '{}' });
+        if (res.data) applyState(res.data, false);
+        showToast('Logs cleared');
+      } catch (err) { showToast(err.message); }
     }
     function downloadCsv(id) { window.open(`/api/servers/${encodeURIComponent(activeGuildId)}/session/${encodeURIComponent(id)}/csv?token=${encodeURIComponent(authToken)}`, '_blank', 'noopener'); }
     function exportConfig() { window.open(`/api/config/export?token=${encodeURIComponent(authToken)}`, '_blank', 'noopener'); }
