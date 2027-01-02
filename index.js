@@ -147,23 +147,50 @@ async function detectLiveVideoIdZeroQuota(channelId) {
   return '';
 }
 
-// Layer 2: Zero-Search-Quota RSS Feed + 1-unit videos.list batch check (NEVER uses search.list!)
+// Layer 2: Official Uploads Playlist (UU...) + RSS + 1-unit videos.list batch check (2 units total, ZERO Search Queries quota!)
 async function detectLiveVideoIdViaApi(channelId, apiKey, accessToken) {
   if (!channelId || (!apiKey && !accessToken)) return { videoId: '', error: null };
   try {
-    const rssRes = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channelId)}`, {
-      headers: { 'User-Agent': BROWSER_UA },
-    });
-    if (!rssRes.ok) return { videoId: '', error: null };
-    const xml = await rssRes.text();
-    const ids = [...xml.matchAll(/<yt:videoId>([a-zA-Z0-9_-]{11})<\/yt:videoId>/g)]
-      .map((m) => m[1])
-      .slice(0, 6);
+    const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
+    const headers = (!apiKey && accessToken) ? { Authorization: `Bearer ${accessToken}` } : {};
+    const idSet = new Set();
+
+    // 2a. Official Uploads Playlist (replace leading UC -> UU): updates INSTANTLY when streamer goes live (1 unit)
+    if (channelId.startsWith('UC') && channelId.length > 2) {
+      const uploadsPlaylistId = 'UU' + channelId.slice(2);
+      try {
+        const plUrl = `https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&playlistId=${encodeURIComponent(uploadsPlaylistId)}&maxResults=8${keyParam}`;
+        const plRes = await fetch(plUrl, { headers });
+        const plData = await plRes.json();
+        if (plData.error) {
+          console.warn(`[YouTube] playlistItems error for ${channelId}:`, plData.error.message);
+        } else if (Array.isArray(plData.items)) {
+          for (const it of plData.items) {
+            const vid = it.contentDetails?.videoId;
+            if (vid) idSet.add(vid);
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 2b. Also merge RSS feed IDs (0 units) as backup
+    try {
+      const rssRes = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channelId)}`, {
+        headers: { 'User-Agent': BROWSER_UA },
+      });
+      if (rssRes.ok) {
+        const xml = await rssRes.text();
+        for (const m of xml.matchAll(/<yt:videoId>([a-zA-Z0-9_-]{11})<\/yt:videoId>/g)) {
+          idSet.add(m[1]);
+          if (idSet.size >= 12) break;
+        }
+      }
+    } catch (_) {}
+
+    const ids = [...idSet].slice(0, 12);
     if (!ids.length) return { videoId: '', error: null };
 
-    const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
     const url = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet&id=${encodeURIComponent(ids.join(','))}${keyParam}`;
-    const headers = (!apiKey && accessToken) ? { Authorization: `Bearer ${accessToken}` } : {};
     const res = await fetch(url, { headers });
     const data = await res.json();
     if (data.error) {
@@ -174,6 +201,9 @@ async function detectLiveVideoIdViaApi(channelId, apiKey, accessToken) {
       const status = it.snippet?.liveBroadcastContent;
       return status === 'live' && d && d.actualStartTime && !d.actualEndTime && d.activeLiveChatId;
     });
+    if (liveItem) {
+      console.log(`[YouTube] Detected LIVE stream ${liveItem.id} for ${channelId}: ${liveItem.snippet?.title || ''}`);
+    }
     return { videoId: liveItem?.id || '', error: null };
   } catch (err) {
     return { videoId: '', error: err.message };
